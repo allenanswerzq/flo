@@ -128,6 +128,32 @@ std::string self_status_line(const char *prefix);
 void configure_allocator();
 void trim_heap();
 
+// Early display-environment setup before FLTK opens a display connection.
+// On Linux Wayland, prefers libdecor's lightweight Cairo plugin over GTK3 so
+// GTK/GDK/glycin-svg are not pulled into the process. No-op on macOS.
+void prepare_gui_env();
+
+// High-throughput batch directory scanner taking ownership of an open
+// directory fd. Linux uses SYS_getdents64 with a stack buffer (zero heap
+// allocations per directory); macOS wraps fdopendir/readdir.
+class DirScanner {
+public:
+    explicit DirScanner(int dir_fd);
+    ~DirScanner();
+    DirScanner(const DirScanner &) = delete;
+    DirScanner &operator=(const DirScanner &) = delete;
+
+    // Advances to the next entry (skipping "." and "..").
+    bool next(const char *&name, std::size_t &len, unsigned char &d_type);
+
+private:
+    int fd_ = -1;
+    void *impl_ = nullptr;
+    std::size_t pos_ = 0;
+    std::size_t end_ = 0;
+    alignas(8) char buf_[32768];
+};
+
 // Coarse wall-clock timestamp in nanoseconds used for undo fences.
 int64_t realtime_coarse_ns();
 

@@ -12,6 +12,7 @@
 #include <ctime>
 #include <vector>
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <libproc.h>
 #include <mach-o/dyld.h>
@@ -321,6 +322,38 @@ std::string self_status_line(const char *) { return {}; }
 
 void configure_allocator() {}
 void trim_heap() {}
+void prepare_gui_env() {}
+
+DirScanner::DirScanner(int dir_fd) : fd_(dir_fd) {
+    if (fd_ >= 0) {
+        impl_ = ::fdopendir(fd_);
+        if (impl_)
+            fd_ = -1; // closedir() owns the fd
+    }
+}
+
+DirScanner::~DirScanner() {
+    if (impl_)
+        ::closedir(static_cast<DIR *>(impl_));
+    if (fd_ >= 0)
+        ::close(fd_);
+}
+
+bool DirScanner::next(const char *&name, std::size_t &len, unsigned char &d_type) {
+    auto *dir = static_cast<DIR *>(impl_);
+    if (!dir)
+        return false;
+    while (dirent *d = ::readdir(dir)) {
+        const char *n = d->d_name;
+        if (n[0] == '.' && (n[1] == '\0' || (n[1] == '.' && n[2] == '\0')))
+            continue;
+        name = n;
+        len = d->d_namlen;
+        d_type = d->d_type;
+        return true;
+    }
+    return false;
+}
 
 int64_t realtime_coarse_ns() {
     struct timespec ts;

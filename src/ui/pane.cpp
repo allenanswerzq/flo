@@ -426,7 +426,7 @@ void Pane::navigate(const std::string &path, const std::string &select, bool his
         forward_.clear();
     }
     if (searcher_)
-        searcher_->cancel();
+        searcher_->close_session();
     query_.clear();
     filter_.clear();
     std::vector<Entry>().swap(all_);
@@ -1712,7 +1712,7 @@ void Pane::set_query(const std::string &q) {
         remember_listing(); // the folder comes back at once when the search ends
     query_ = t;
     if (query_.empty()) {
-        searcher_->cancel();
+        searcher_->close_session();
         searching_ = false;
         files()->show_folders(false);
         files()->empty_text(fo::tr("Empty"));

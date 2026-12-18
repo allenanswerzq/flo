@@ -1,18 +1,18 @@
 // "/" search: names under a folder. A query with *, ? or [...] is a glob
 // over the whole name ("*.mp4"); anything else matches names containing it.
-// When plocate is installed and its
-// database answers, its matches inside the folder come first (Folio's plan:
-// search by name with the plocate database Omarchy already maintains);
-// then a live breadth-first walk (nearest first) adds what the database
-// doesn't know yet (new files, mounts, folders updatedb skips). Both stay
-// on the folder's filesystem and never enter symlinked folders. Results
-// stream in batches; a new search cancels the previous one.
+// When plocate is installed and its database answers, its matches inside the
+// folder come first (using plocate's trigram index for literal queries);
+// then a parallel local walk (or session-scoped compact in-memory SearchIndex
+// while the search bar stays open) delivers everything else nearest-first.
+// Both stay on the folder's filesystem and never enter symlinked folders.
 #pragma once
 
 #include "core/entry.h"
 #include "core/event_queue.h"
 
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -36,17 +36,54 @@ struct SearchStats {
     std::size_t matches = 0;
     std::size_t located = 0; // of the matches, how many plocate found
     std::size_t folders_walked = 0;
+    std::size_t entries_indexed = 0;
     bool truncated = false; // hit the limit
     bool cancelled = false;
 };
 
-// Synchronous walk. `on_batch` receives entries whose name is the path
-// relative to `root`. Returns when the walk ends, is cancelled or hits the
-// limit.
+// Synchronous breadth-first walk (level-parallel on local filesystems).
+// `on_batch` receives entries whose name is the path relative to `root`.
 // `skip` holds relative paths already delivered (by plocate), not repeated.
 SearchStats search_walk(const std::string &root, const std::string &query, const SearchOptions &options,
                         const CancelToken *cancel, const std::function<void(std::vector<Entry> &&)> &on_batch,
                         const std::unordered_set<std::string> *skip = nullptr);
+
+// Compact session-scoped in-memory index of filenames under `root`.
+// Built in parallel across lock-free per-thread slabs (~21 MiB for 1M files)
+// and queried in sub-millisecond time using per-block and per-entry ASCII
+// presence bitmasks. Dropped when the search session closes.
+class SearchIndex {
+public:
+    SearchIndex();
+    ~SearchIndex();
+    SearchIndex(const SearchIndex &) = delete;
+    SearchIndex &operator=(const SearchIndex &) = delete;
+
+    // Builds the index for `root`. When `initial_query` is non-empty, streams
+    // matches on the fly via `on_batch` while walking for lowest first-result
+    // latency.
+    SearchStats build(const std::string &root, bool show_hidden, const CancelToken *cancel = nullptr,
+                      const std::string &initial_query = {}, std::size_t initial_limit = 2000,
+                      const std::function<void(std::vector<Entry> &&)> &on_batch = {},
+                      const std::unordered_set<std::string> *skip = nullptr);
+
+    // Queries the built index in memory, returning matches nearest-first.
+    SearchStats query(const std::string &query, std::size_t limit, const CancelToken *cancel,
+                      const std::function<void(std::vector<Entry> &&)> &on_batch,
+                      const std::unordered_set<std::string> *skip = nullptr) const;
+
+    void clear();
+    bool ready() const;
+    const std::string &root() const;
+    bool show_hidden() const;
+    std::size_t entry_count() const;
+    std::size_t folder_count() const;
+    std::size_t memory_bytes() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 // plocate's matches under `root`, checked against the disk (gone, hidden,
 // another filesystem, or not really matching: left out), nearest first.
@@ -55,8 +92,8 @@ SearchStats search_walk(const std::string &root, const std::string &query, const
 bool search_locate(const std::string &root, const std::string &query, const SearchOptions &options,
                    const CancelToken *cancel, std::vector<Entry> &out, std::unordered_set<std::string> &found);
 
-// The extended regular expression plocate gets: a name containing `query`
-// (or matching it, for a glob) anywhere below `root`.
+// The extended regular expression plocate gets for glob queries or fallback:
+// a name containing `query` (or matching it, for a glob) anywhere below `root`.
 std::string locate_pattern(const std::string &root, const std::string &query);
 
 // Whether a query is a glob (has *, ? or [) and how a name is tested
@@ -75,7 +112,10 @@ public:
     // thread; nothing from an overtaken search is delivered.
     uint64_t start(const std::string &root, const std::string &query, const SearchOptions &options,
                    BatchCallback on_batch, DoneCallback on_done);
+    // Cancels the in-flight query (keeps any built session index for follow-up typing).
     void cancel();
+    // Cancels and frees the session-scoped search index (call on Esc / navigate).
+    void close_session();
 
 private:
     EventQueue::Poster poster_;
@@ -83,6 +123,8 @@ private:
     CancelToken cancel_;
     uint64_t generation_ = 0;
     AliveGuard alive_;
+    std::mutex index_mutex_;
+    std::shared_ptr<SearchIndex> index_;
 };
 
 } // namespace flo

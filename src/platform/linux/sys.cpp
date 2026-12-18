@@ -485,6 +485,95 @@ void trim_heap() {
 #endif
 }
 
+void prepare_gui_env() {
+    if (std::getenv("LIBDECOR_PLUGIN_DIR"))
+        return;
+    const char *wl = std::getenv("WAYLAND_DISPLAY");
+    if (!wl || !*wl)
+        return;
+    static const char *const kDirs[] = {
+        "/usr/lib/libdecor/plugins-1",
+        "/usr/lib64/libdecor/plugins-1",
+        "/usr/lib/x86_64-linux-gnu/libdecor/plugins-1",
+        "/usr/lib/aarch64-linux-gnu/libdecor/plugins-1",
+    };
+    std::string cairo_plugin;
+    for (const char *d : kDirs) {
+        const std::string p = std::string(d) + "/libdecor-cairo.so";
+        if (::access(p.c_str(), R_OK) == 0) {
+            cairo_plugin = p;
+            break;
+        }
+    }
+    if (cairo_plugin.empty())
+        return;
+    std::string run = xdg::runtime_dir();
+    if (run.empty())
+        run = "/tmp";
+    const std::string dir = run + "/flo-libdecor-" + std::to_string(::getuid());
+    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST)
+        return;
+    struct stat st{};
+    if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid())
+        return;
+    const std::string link_path = dir + "/libdecor-cairo.so";
+    char target[PATH_MAX];
+    const ssize_t n = ::readlink(link_path.c_str(), target, sizeof target - 1);
+    if (n < 0 || std::string(target, static_cast<std::size_t>(n)) != cairo_plugin) {
+        ::unlink(link_path.c_str());
+        if (::symlink(cairo_plugin.c_str(), link_path.c_str()) != 0 && errno != EEXIST)
+            return;
+    }
+    ::setenv("LIBDECOR_PLUGIN_DIR", dir.c_str(), 0);
+}
+
+namespace {
+struct LinuxDirent64 {
+    uint64_t d_ino;
+    int64_t d_off;
+    uint16_t d_reclen;
+    unsigned char d_type;
+    char d_name[];
+};
+} // namespace
+
+DirScanner::DirScanner(int dir_fd) : fd_(dir_fd) {}
+
+DirScanner::~DirScanner() {
+    if (fd_ >= 0)
+        ::close(fd_);
+}
+
+bool DirScanner::next(const char *&name, std::size_t &len, unsigned char &d_type) {
+    if (fd_ < 0)
+        return false;
+    for (;;) {
+        while (pos_ < end_) {
+            const auto *d = reinterpret_cast<const LinuxDirent64 *>(buf_ + pos_);
+            if (d->d_reclen == 0 || pos_ + d->d_reclen > end_) {
+                pos_ = end_;
+                break;
+            }
+            pos_ += d->d_reclen;
+            const char *n = d->d_name;
+            if (n[0] == '.' && (n[1] == '\0' || (n[1] == '.' && n[2] == '\0')))
+                continue;
+            name = n;
+            len = std::strlen(n);
+            d_type = d->d_type;
+            return true;
+        }
+        long nread = 0;
+        do {
+            nread = ::syscall(SYS_getdents64, fd_, buf_, sizeof buf_);
+        } while (nread < 0 && errno == EINTR);
+        if (nread <= 0)
+            return false;
+        pos_ = 0;
+        end_ = static_cast<std::size_t>(nread);
+    }
+}
+
 int64_t realtime_coarse_ns() {
     struct timespec ts;
     ::clock_gettime(CLOCK_REALTIME_COARSE, &ts);

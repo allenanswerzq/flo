@@ -367,6 +367,57 @@ TEST(search_walks_breadth_first_without_following_links) {
             [&](const SearchStats &) { done = true; });
     CHECK(pump_until(q, [&] { return done; }));
     CHECK_EQ(n, static_cast<std::size_t>(4));
+    // Follow-up query reuses the session-scoped index, then close_session() drops it.
+    done = false;
+    n = 0;
+    s.start(d + "/root", "*.txt", {}, [&](std::vector<Entry> &&b) { n += b.size(); },
+            [&](const SearchStats &) { done = true; });
+    CHECK(pump_until(q, [&] { return done; }));
+    CHECK_EQ(n, static_cast<std::size_t>(2));
+    s.close_session();
+}
+
+TEST(search_index_builds_and_queries_compactly) {
+    const std::string d = private_dir("search-index");
+    ::mkdir((d + "/root").c_str(), 0700);
+    ::mkdir((d + "/root/a").c_str(), 0700);
+    ::mkdir((d + "/root/a/b").c_str(), 0700);
+    ::mkdir((d + "/root/.secret").c_str(), 0700);
+    ::mkdir((d + "/outside").c_str(), 0700);
+    write_file(d + "/root/Alpha.txt", "1");
+    write_file(d + "/root/a/beta_report.pdf", "2");
+    write_file(d + "/root/a/b/gamma_report.svg", "3");
+    write_file(d + "/root/.secret/hidden_report.txt", "4");
+    write_file(d + "/outside/outside_report.txt", "5");
+    CHECK(::symlink((d + "/outside").c_str(), (d + "/root/ext_link").c_str()) == 0);
+
+    SearchIndex idx;
+    std::vector<std::string> initial_hits;
+    const SearchStats b = idx.build(d + "/root", false, nullptr, "REPORT", 100, [&](std::vector<Entry> &&batch) {
+        for (const auto &e : batch)
+            initial_hits.push_back(e.name);
+    });
+    CHECK(idx.ready());
+    CHECK(!b.cancelled);
+    CHECK_EQ(b.matches, std::size_t(2));
+    CHECK(idx.entry_count() >= std::size_t(6));
+    CHECK(idx.memory_bytes() > 0);
+
+    std::vector<std::string> q1;
+    const SearchStats s1 = idx.query("report", 100, nullptr, [&](std::vector<Entry> &&batch) {
+        for (const auto &e : batch)
+            q1.push_back(e.name);
+    });
+    CHECK_EQ(s1.matches, std::size_t(2));
+    CHECK(q1.size() == 2 && q1[0] == "a/beta_report.pdf" && q1[1] == "a/b/gamma_report.svg");
+
+    std::vector<std::string> q2;
+    const SearchStats s2 = idx.query("*.svg", 100, nullptr, [&](std::vector<Entry> &&batch) {
+        for (const auto &e : batch)
+            q2.push_back(e.name);
+    });
+    CHECK_EQ(s2.matches, std::size_t(1));
+    CHECK(q2.size() == 1 && q2[0] == "a/b/gamma_report.svg");
 }
 
 // Files' sort directions (listing.rs sort): Z→A by name, smallest first,

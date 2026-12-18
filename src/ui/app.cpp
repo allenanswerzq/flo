@@ -425,7 +425,10 @@ void App::clipboard_used_for_move() {
     clip_paths_.clear();
 }
 
-void tune_malloc() { platform::configure_allocator(); }
+void tune_malloc() {
+    platform::configure_allocator();
+    platform::prepare_gui_env();
+}
 
 FolderViews &App::folder_views() {
     if (!folder_views_loaded_) {
