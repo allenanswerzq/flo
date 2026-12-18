@@ -10,6 +10,17 @@ Omarchy apps,
 It isn't a product and doesn't try to replace anything; I use it daily,
 and it is here in case it's useful to someone.
 
+### Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/avillagran/flo/main/install.sh | sh
+```
+
+Installs the latest verified release into `~/.local` on Linux (`x86_64` and
+`aarch64`, built and attested by GitHub Actions on Ubuntu 24.04 for it and
+newer distributions such as Arch) or `/Applications/Flo.app` on macOS. See
+[Binaries](#binaries) for runtime dependencies and options.
+
 ![A 30 second tour of Flo in a folder of Torres del Paine photos: groups, grid with thumbnails, list, columns, the Space map going into a folder and back, and the commands palette](docs/screenshots/flo-tour.gif)
 
 [![A 25 second video of Flo with live memory figures](docs/video/flo-poster.jpg)](docs/video/flo.mp4)
@@ -26,22 +37,52 @@ The sample photos are of Torres del Paine, Chile, from Wikimedia Commons
 
 ### What "low" means here
 
-Measured 2026-12-04 (release build, FLTK linked statically, x86_64), PSS
-from `/proc/PID/smaps_rollup`:
+Measured on **v0.0.3** (2026-12-18, Release build, static FLTK 1.4.5), PSS
+from `/proc/PID/smaps_rollup` and cgroup v2 peak accounting:
 
 | Where | PSS |
 |---|---|
-| Private Xvfb, 1× screen, X11: open (Home, after trim) | ~11.1 MiB |
-| Same, folder of 50 photos (Groups / Grid) | ~11.5–11.6 MiB |
-| Same, 20,000-file folder | ~10.8 MiB |
-| Omarchy on Wayland, 2× HiDPI screen (aarch64, 16 KiB pages, measured 2026-12-02 before the size/PSS pass) | ~46–47 MiB |
+| Private Xvfb, 1× screen, X11: Home / 50 photos / 20k files | ~10.8–11.6 MiB |
+| Live Hyprland Wayland (x86_64, 1×): 50 files / 2k cold media / 100k files | 18.2 / 24.6 / 34.1 MiB (0 MiB GPU/VRAM) |
+| Live Hyprland Wayland (Apple Silicon M2, 2× Retina, 16 KiB pages): 50 / 2k / 100k | 41.1 / 45.6 / 52.7 MiB (0 MiB GPU/DRM) |
+| 1,000,000-file search index (full in-memory index, all 3 hosts) | 24.2–25.0 MiB |
 | CPU while idle | ~0.1 % (0.04 s in 30 s) |
-| Binary (stripped, x86_64) | 2.8 MB (`flo-thumbnailer`: 64 KB) |
+| Binaries (stripped, x86_64 / aarch64) | 2.59 MB + 76 KB / 2.90 MB + 128 KB |
 
-At 2× scale, most of the Wayland figure is the window itself: each
-1100×760 window buffer is about 13 MiB at that scale, and the 16 KiB pages
-of that machine round everything up. More detail and before/after figures
-in [Memory](#memory).
+At 2× scale on Apple Silicon, most of the Wayland figure is the window
+surface itself: each 1100×760 window buffer is about 13 MiB at 2× scale, and
+16 KiB pages round allocations up. More detail in
+[File Manager Benchmark](#file-manager-benchmark) and [Memory](#memory).
+
+## File Manager Benchmark
+
+![File Manager Benchmark — Flo 0.0.3 vs Linux File Managers](docs/benchmarks/filemanager-benchmark.png)
+
+All direct head-to-head runs compare **Flo 0.0.3** and **Flea 0.5.2** on the
+same machines in live Hyprland Wayland sessions, using isolated `HOME`/`XDG_*`
+profiles, systemd cgroup v2 memory accounting, 3 interleaved fresh runs per
+workload (median reported), and GPU/DRM memory tracking (`nvidia-smi` on
+NODE, `/proc/<pid>/fdinfo` DRM allocations on Asahi).
+
+| Host & Workload | First Window (Flo / Flea) | Settled (Flo / Flea) | Total RAM: PSS + GPU (Flo / Flea) | CPU Time (Flo / Flea) |
+|---|---:|---:|---:|---:|
+| **NODE** (Ryzen 9 5900X · 32 GiB · ext4 · 1×) — 50 files | **88.0 ms** / 418.4 ms | **584.9 ms** / 1,430.6 ms | **18.2 MiB** / 183.8 MiB | **0.096 s** / 0.675 s |
+| **NODE** — 100,000 files (List) | **74.6 ms** / 390.0 ms | **569.6 ms** / 1,462.6 ms | **34.1 MiB** / 186.8 MiB | **0.457 s** / 0.725 s |
+| **NODE** — 2,000 media (cold thumbnails) | **69.1 ms** / 361.3 ms | **564.3 ms** / 1,380.8 ms | **24.6 MiB** / 189.2 MiB | **0.173 s** / 0.747 s |
+| **Mac Lab `m2air15`** (M2 · 8 GiB · btrfs · 2×) — 100,000 files | **84.1 ms** / 132.9 ms | **584.9 ms** / 1,149.7 ms | **52.7 MiB** / 157.9 MiB | **0.218 s** / 0.267 s |
+| **Mac Lab `m2air15`** — 2,000 media (cold thumbnails) | **110.3 ms** / 127.4 ms | **585.3 ms** / 1,148.1 ms | **45.6 MiB** / 162.0 MiB | **0.206 s** / 0.321 s |
+| **Mac Lab `m2pro14`** (M2 Pro · 16 GiB · btrfs · 2×) — 100,000 files | **72.5 ms** / 137.6 ms | **575.0 ms** / 1,178.6 ms | **54.6 MiB** / 187.6 MiB | **0.287 s** / 0.296 s |
+| **Mac Lab `m2pro14`** — 2,000 media (cold thumbnails) | **104.3 ms** / 168.1 ms | **588.2 ms** / 1,175.8 ms | **49.1 MiB** / 187.2 MiB | **0.251 s** / 0.476 s |
+
+**1,000,000-file search** (identical 1,000,000-entry directory tree, 3 interleaved runs per host, median):
+
+| Host | First Result (Flo / Flea) | Full 1M Index (Flo / Flea) | Hot 2nd Keystroke (Flo / Flea) | Indexed PSS (Flo / Flea) |
+|---|---:|---:|---:|---:|
+| **NODE** (ext4) | **11.4 ms** / 47.5 ms | **45.3 ms** / 186.1 ms | **0.26 ms** / 1.26 ms | **24.2 MiB** / 74.0 MiB |
+| **Mac Lab `m2air15`** (btrfs) | **18.8 ms** / 78.0 ms | **21.5 ms** / 153.5 ms | **0.07 ms** / 0.79 ms | **25.0 MiB** / 75.9 MiB |
+| **Mac Lab `m2pro14`** (btrfs) | **16.0 ms** / 133.0 ms | **34.2 ms** / 220.1 ms | **0.17 ms** / 1.07 ms | **24.7 MiB** / 75.9 MiB |
+
+*Notes:* Flo allocates **0 MiB GPU/DRM** memory because it renders through CPU Cairo/Wayland surfaces; Flea's GPU-accelerated renderer adds ~32 MiB VRAM on NODE and ~75–104 MiB DRM memory on Asahi Apple Silicon. On NODE with `plocate` available, Flo's trigram literal query returns in **4.4 ms**; streaming walk without building an index uses **2.0–2.7 MiB PSS**. Dashed reference lines in the chart above (`Dolphin`, `Folio`, `Nautilus`, `Nemo`, `PCManFM`, `Strata`, `Thunar`, `nd`, `fff`, `FSearch`, and Flea's Intel UHD 630 baseline) are taken directly from Flea's published 2026-12-18 benchmark report (`docs/bench/0.5.2-20261218.md`).
 
 Flo started as the C++ successor of **Files**
 ([avillagran/files-rust](https://github.com/avillagran/files-rust)), the
@@ -255,7 +296,7 @@ curl -fsSL https://raw.githubusercontent.com/avillagran/flo/main/install.sh | sh
 
 The script picks your architecture, verifies the `.sha256` checksum (and
 GitHub build provenance when `gh` is logged in) and installs into
-`~/.local` (override with `FLO_PREFIX`, or pass a tag like `v0.0.2`).
+`~/.local` (override with `FLO_PREFIX`, or pass a tag like `v0.0.3`).
 
 Runtime libraries: GLib, cairo, pango, fontconfig, libdecor, Wayland,
 libxkbcommon, X11 (`Xinerama`, `Xcursor`, `Xfixes`), libpng, libjpeg-turbo

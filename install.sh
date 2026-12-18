@@ -2,7 +2,7 @@
 # Install the latest Flo release on Linux (~/.local) or macOS (/Applications/Flo.app + ~/.local/bin/flo).
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/avillagran/flo/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/avillagran/flo/main/install.sh | sh -s -- v0.0.2
+#   curl -fsSL https://raw.githubusercontent.com/avillagran/flo/main/install.sh | sh -s -- v0.0.3
 set -eu
 
 repo="avillagran/flo"
@@ -52,8 +52,12 @@ esac
 
 tag="${1:-${FLO_VERSION:-}}"
 if [ -z "$tag" ]; then
-  tag=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" \
-    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+  url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest" 2>/dev/null || true)
+  tag=$(printf '%s' "$url" | sed -n 's|.*/tag/\([^/?#]*\).*|\1|p')
+  if [ -z "$tag" ]; then
+    tag=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" \
+      | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+  fi
   [ -n "$tag" ] || die "could not determine latest release tag"
 fi
 case "$tag" in v*) ;; *) tag="v$tag" ;; esac
