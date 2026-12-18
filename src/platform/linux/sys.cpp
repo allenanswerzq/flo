@@ -21,6 +21,7 @@
 #include <sstream>
 #include <thread>
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <linux/fs.h>
 #if defined(__GLIBC__)
@@ -491,6 +492,28 @@ void prepare_gui_env() {
     const char *wl = std::getenv("WAYLAND_DISPLAY");
     if (!wl || !*wl)
         return;
+    std::string run = xdg::runtime_dir();
+    if (run.empty())
+        run = "/tmp";
+    // Check whether this binary links the host's libdecor-0.so.0 or uses FLTK's
+    // statically bundled libdecor. A bundled libdecor must never dlopen host
+    // plugins from /usr/lib/libdecor/plugins-1 (ABI mismatch across distros
+    // causes SIGSEGV); give it an empty directory so its built-in fallback runs.
+    // When host libdecor-0.so.0 IS linked, expose only libdecor-cairo.so so
+    // libdecor-gtk.so does not pull GTK3/GDK/glycin-svg (+22 MiB PSS) into Flo.
+    void *host_libdecor = ::dlopen("libdecor-0.so.0", RTLD_NOLOAD | RTLD_LAZY);
+    if (!host_libdecor) {
+        const std::string empty_dir = run + "/flo-libdecor-bundled-" + std::to_string(::getuid());
+        if (::mkdir(empty_dir.c_str(), 0700) != 0 && errno != EEXIST)
+            return;
+        struct stat st{};
+        if (::lstat(empty_dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid())
+            return;
+        ::setenv("LIBDECOR_PLUGIN_DIR", empty_dir.c_str(), 0);
+        return;
+    }
+    ::dlclose(host_libdecor);
+
     static const char *const kDirs[] = {
         "/usr/lib/libdecor/plugins-1",
         "/usr/lib64/libdecor/plugins-1",
@@ -507,9 +530,6 @@ void prepare_gui_env() {
     }
     if (cairo_plugin.empty())
         return;
-    std::string run = xdg::runtime_dir();
-    if (run.empty())
-        run = "/tmp";
     const std::string dir = run + "/flo-libdecor-" + std::to_string(::getuid());
     if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST)
         return;
