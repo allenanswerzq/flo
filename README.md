@@ -56,34 +56,36 @@ surface itself: each 1100×760 window buffer is about 13 MiB at 2× scale, and
 
 ## File Manager Benchmark
 
-![File Manager Benchmark — Flo 0.0.3 Across 13 Real Machines](docs/benchmarks/filemanager-benchmark.png)
+![File Manager Benchmark — Flo 0.0.3 vs Linux File Managers](docs/benchmarks/filemanager-benchmark.png)
 
-Direct head-to-head runs compare **Flo 0.0.3** and **Flea 0.5.2** on **13 real
-machines** (`NODE` x86_64 + 12 distinct Apple Silicon models in Omarchy Mac
-Lab, from M1 to M4 Max and MacBook Neo) in live Hyprland Wayland sessions,
-using isolated `HOME`/`XDG_*` profiles, systemd cgroup v2 accounting, 3
-interleaved fresh runs per workload (median reported), and GPU/DRM tracking
-(`nvidia-smi` on NODE, `/proc/<pid>/fdinfo` DRM allocations on Asahi). Flo
-leads **104/104 core metrics** across all 13 hosts and ranks #1 across all 9
-Linux file managers and 5 1M-file search engines plotted above.
+Direct live measurements compare **Flo 0.0.3**, **Folio 0.8.4/0.8.7**
+(Omarchy's built-in Qt Quick file manager), **Nautilus 51.2** (GNOME Files),
+and **Flea 0.5.2** on **13 real machines** (`NODE` x86_64 + 12 distinct Apple
+Silicon models in Omarchy Mac Lab, from M1 to M4 Max and MacBook Neo) in live
+Hyprland Wayland sessions, using isolated `HOME`/`XDG_*` profiles, systemd
+cgroup v2 accounting, 3 interleaved fresh runs per workload (median reported),
+and GPU/DRM tracking (`nvidia-smi` on NODE, `/proc/<pid>/fdinfo` DRM
+allocations on Asahi). Flo ranks **#1 across all 9 Linux file managers and 5
+1M-file search engines** plotted above, leading every core metric on all 13
+machines.
 
-| Host (Arch · RAM · FS) | 100k Window (Flo / Flea) | 100k RAM: PSS + GPU (Flo / Flea) | 2k Media Window (Flo / Flea) | 2k RAM: PSS + GPU (Flo / Flea) | 1M First / Full (Flo / Flea) | 1M Hot / PSS (Flo / Flea) |
-|---|---:|---:|---:|---:|---:|---:|
-| **NODE** (Ryzen 9 5900X · 32G · ext4 · 1×) | **74.6** / 390.0 ms | **34.1** / 186.8 MiB | **69.1** / 361.3 ms | **24.6** / 189.2 MiB | **11.4 / 45.3** vs 47.5 / 186.1 ms | **0.27 ms · 24.2** / 1.44 ms · 74.0 MiB |
-| **M1 MBP 13"** (8c · 16G · btrfs · 2×) | **81.7** / 144.0 ms | **44.1** / 158.1 MiB | **93.5** / 131.8 ms | **37.8** / 159.8 MiB | **15.9 / 23.2** vs 84.7 / 166.8 ms | **0.18 ms · 24.8** / 1.53 ms · 76.0 MiB |
-| **M1 Pro 14"** (10c · 16G · btrfs · 2×) | **59.9** / 115.4 ms | **54.4** / 181.9 MiB | **64.4** / 121.9 ms | **47.9** / 183.8 MiB | **10.3 / 24.9** vs 66.8 / 120.0 ms | **0.14 ms · 24.6** / 0.89 ms · 75.8 MiB |
-| **M2 Air 15"** (8c · 8G · btrfs · 2×) | **84.1** / 132.9 ms | **52.7** / 157.9 MiB | **110.3** / 127.4 ms | **45.6** / 162.0 MiB | **18.8 / 21.4** vs 78.0 / 153.5 ms | **0.07 ms · 25.0** / 1.01 ms · 75.9 MiB |
-| **M2 MBP 13"** (8c · 16G · btrfs · 2×) | **62.6** / 129.5 ms | **44.5** / 160.8 MiB | **71.8** / 158.1 ms | **38.1** / 162.7 MiB | **8.2 / 21.6** vs 76.5 / 147.3 ms | **0.13 ms · 24.8** / 1.65 ms · 75.9 MiB |
-| **M2 Pro 14"** (10c · 16G · btrfs · 2×) | **72.5** / 137.6 ms | **54.6** / 187.6 MiB | **104.3** / 168.1 ms | **49.1** / 187.2 MiB | **15.9 / 34.2** vs 132.9 / 220.1 ms | **0.26 ms · 24.7** / 1.67 ms · 75.9 MiB |
-| **M2 Max 16"** (12c · 32G · btrfs · 2×) | **65.8** / 112.7 ms | **64.5** / 211.2 MiB | **68.0** / 188.6 ms | **59.6** / 214.6 MiB | **11.9 / 25.2** vs 62.6 / 127.9 ms | **0.13 ms · 24.5** / 0.94 ms · 75.9 MiB |
-| **M3 Air 13"** (8c · 16G · btrfs · 2×) | **62.8** / 128.1 ms | **45.2** / 142.2 MiB | **63.0** / 149.6 ms | **38.9** / 143.6 MiB | **9.4 / 20.5** vs 59.4 / 122.8 ms | **0.11 ms · 24.9** / 1.24 ms · 76.0 MiB |
-| **M3 Pro 14"** (12c · 18G · btrfs · 2×) | **52.6** / 117.8 ms | **54.8** / 175.2 MiB | **90.2** / 104.0 ms | **50.0** / 180.4 MiB | **8.0 / 21.4** vs 75.1 / 164.6 ms | **0.12 ms · 24.8** / 1.12 ms · 75.8 MiB |
-| **M4 MBP 14"** (10c · 16G · btrfs · 2×) | **68.0** / 138.7 ms | **54.7** / 448.2 MiB | **74.7** / 163.4 ms | **48.4** / 450.8 MiB | **11.6 / 23.1** vs 62.5 / 127.9 ms | **0.11 ms · 24.7** / 0.85 ms · 76.0 MiB |
-| **M4 Pro 16"** (14c · 48G · btrfs · 2×) | **51.6** / 109.2 ms | **64.0** / 233.4 MiB | **37.4** / 93.2 ms | **58.3** / 235.7 MiB | **8.0 / 18.6** vs 43.3 / 83.0 ms | **0.09 ms · 24.6** / 0.91 ms · 75.9 MiB |
-| **M4 Max 16"** (14c · 36G · btrfs · 2×) | **41.3** / 128.4 ms | **83.1** / 300.7 MiB | **37.7** / 102.6 ms | **80.1** / 305.9 MiB | **9.6 / 19.3** vs 43.7 / 79.5 ms | **0.08 ms · 24.5** / 0.57 ms · 76.1 MiB |
-| **MacBook Neo** (A18 Pro · 6c · 8G · btrfs · 2×) | **70.4** / 155.1 ms | **41.6** / 232.0 MiB | **78.7** / 180.8 ms | **44.2** / 221.0 MiB | **21.9 / 37.6** vs 74.1 / 138.6 ms | **0.09 ms · 24.9** / 0.87 ms · 75.7 MiB |
+| Host (Arch · RAM · FS) | 100k Window: Flo / Flea / Folio / Nautilus (ms) | 100k RAM (PSS+GPU): Flo / Flea / Folio / Nautilus (MiB) | 2k Media Window: Flo / Flea / Folio / Nautilus (ms) | 1M Search (Flo): First / Full / Hot / PSS |
+|---|---:|---:|---:|---:|
+| **NODE** (Ryzen 9 5900X · 32G · ext4 · 1×) | **74.6** / 390.0 / 500.4 / 769.0 | **34.1** / 186.8 / 400.0 / 390.0 | **69.1** / 361.3 / 564.3 / 950.6 | **11.4 ms** / **45.3 ms** / **0.27 ms** / **24.2 MiB** |
+| **M1 MBP 13"** (8c · 16G · btrfs · 2×) | **81.7** / 144.0 / 156.6 / 198.4 | **44.1** / 158.1 / 396.1 / 369.4 | **93.5** / 131.8 / 144.2 / 203.1 | **15.9 ms** / **23.2 ms** / **0.18 ms** / **24.8 MiB** |
+| **M1 Pro 14"** (10c · 16G · btrfs · 2×) | **59.9** / 115.4 / 139.8 / 206.3 | **54.4** / 181.9 / 431.1 / 438.8 | **64.4** / 121.9 / 137.8 / 201.8 | **10.3 ms** / **24.9 ms** / **0.14 ms** / **24.6 MiB** |
+| **M2 Air 15"** (8c · 8G · btrfs · 2×) | **84.1** / 132.9 / 135.6 / 189.3 | **52.7** / 157.9 / 312.0 / 368.0 | **110.3** / 127.4 / 131.1 / 193.9 | **18.8 ms** / **21.4 ms** / **0.07 ms** / **25.0 MiB** |
+| **M2 MBP 13"** (8c · 16G · btrfs · 2×) | **62.6** / 129.5 / 136.9 / 196.0 | **44.5** / 160.8 / 387.3 / 375.8 | **71.8** / 158.1 / 133.6 / 203.4 | **8.2 ms** / **21.6 ms** / **0.13 ms** / **24.8 MiB** |
+| **M2 Pro 14"** (10c · 16G · btrfs · 2×) | **72.5** / 137.6 / 159.4 / 233.7 | **54.6** / 187.6 / 439.1 / 455.8 | **104.3** / 168.1 / 148.6 / 235.0 | **15.9 ms** / **34.2 ms** / **0.26 ms** / **24.7 MiB** |
+| **M2 Max 16"** (12c · 32G · btrfs · 2×) | **65.8** / 112.7 / 160.7 / 219.7 | **64.5** / 211.2 / 518.5 / 540.0 | **68.0** / 188.6 / 144.9 / 212.6 | **11.9 ms** / **25.2 ms** / **0.13 ms** / **24.5 MiB** |
+| **M3 Air 13"** (8c · 16G · btrfs · 2×) | **62.8** / 128.1 / 146.2 / 252.4 | **45.2** / 142.2 / 376.5 / 339.3 | **63.0** / 149.6 / 138.6 / 234.0 | **9.4 ms** / **20.5 ms** / **0.11 ms** / **24.9 MiB** |
+| **M3 Pro 14"** (12c · 18G · btrfs · 2×) | **52.6** / 117.8 / 144.6 / 221.7 | **54.8** / 175.2 / 514.7 / 405.6 | **90.2** / 104.0 / 129.6 / 226.1 | **8.0 ms** / **21.4 ms** / **0.12 ms** / **24.8 MiB** |
+| **M4 MBP 14"** (10c · 16G · btrfs · 2×) | **68.0** / 138.7 / 200.1 / 237.3 | **54.7** / 448.2 / 840.7 / 903.2 | **74.7** / 163.4 / 193.2 / 242.4 | **11.6 ms** / **23.1 ms** / **0.11 ms** / **24.7 MiB** |
+| **M4 Pro 16"** (14c · 48G · btrfs · 2×) | **51.6** / 109.2 / 119.6 / 175.5 | **64.0** / 233.4 / 331.1 / 455.4 | **37.4** / 93.2 / 99.3 / 172.8 | **8.0 ms** / **18.6 ms** / **0.09 ms** / **24.6 MiB** |
+| **M4 Max 16"** (14c · 36G · btrfs · 2×) | **41.3** / 128.4 / 94.2 / 162.2 | **83.1** / 300.7 / 598.5 / 463.0 | **37.7** / 102.6 / 93.6 / 164.3 | **9.6 ms** / **19.3 ms** / **0.08 ms** / **24.5 MiB** |
+| **MacBook Neo** (A18 Pro · 6c · 8G · btrfs · 2×) | **70.4** / 155.1 / 204.2 / 213.0 | **41.6** / 232.0 / 431.3 / 341.5 | **78.7** / 180.8 / 191.7 / 191.2 | **21.9 ms** / **37.6 ms** / **0.09 ms** / **24.9 MiB** |
 
-*Notes:* Even excluding GPU/DRM allocations completely, Flo uses less CPU process PSS than Flea on **13/13 machines** (`34.1–83.1` vs `80.8–154.8 MiB` on 100k files; `24.6–80.1` vs `82.6–157.2 MiB` on 2k media). Flo allocates **0.0 MiB GPU/DRM** memory through CPU Cairo/Wayland surfaces; Flea's GPU renderer adds `32 MiB` VRAM on NODE and `59–364 MiB` unified DRM memory on Asahi Apple Silicon. On NODE with `plocate`, Flo's trigram literal search returns in **4.4 ms**; streaming walk without an index uses **2.0–2.7 MiB PSS**. Dashed reference lines in the chart (`Dolphin`, `Folio`, `Nautilus`, `Nemo`, `PCManFM`, `Strata`, `Thunar`, `nd`, `fff`, `FSearch`, and Flea's 2-CPU 1M baseline) come directly from Flea's published 2026-12-18 report (`docs/bench/0.5.2-20261218.md`).
+*Notes:* Even excluding GPU/DRM memory completely, Flo uses less CPU process PSS than every other tested file manager on **13/13 machines** (`34.1–83.1 MiB` vs Flea `80.8–154.8`, Folio `219.8–367.0`, Nautilus `230.6–368.0 MiB` on 100k files). Flo allocates **0.0 MiB GPU/DRM** memory through CPU Cairo/Wayland surfaces; GPU-composited file managers allocate `21–36 MiB` VRAM on NODE and `59–666 MiB` unified DRM memory on Asahi Apple Silicon. On NODE with `plocate`, Flo's trigram literal search returns in **4.4 ms**; streaming walk without an index uses **2.0–2.7 MiB PSS**. Dashed reference lines in the chart (`Dolphin`, `Nemo`, `PCManFM`, `Strata`, `Thunar`, `nd`, `fff`, `FSearch`, and the 2-CPU 1M baseline) come from the published 2026-12-18 Linux file manager benchmark report (`docs/bench/0.5.2-20261218.md`).
 
 Flo started as the C++ successor of **Files**
 ([avillagran/files-rust](https://github.com/avillagran/files-rust)), the
