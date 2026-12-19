@@ -245,7 +245,7 @@ class PreviewWindow : public fo::Window {
 public:
     PreviewWindow(EventQueue &q, const std::string &path, bool hidden, SortMode sort)
         : fo::Window(1100, 760, "Flo"), queue_(q), hidden_(hidden), sort_(sort) {
-        size_range(480, 360);
+        size_range(300, 240);
         header_ = new Header(0, 0, w(), kHeader, this);
         stage_ = new Stage(0, kHeader, w(), h() - kHeader);
         text_ = new Fl_Text_Display(0, kHeader, w(), h() - kHeader);

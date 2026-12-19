@@ -18,7 +18,7 @@ PortalService::~PortalService() = default;
 
 int PortalService::pending() const { return 0; }
 
-void PortalService::start(std::function<void(bool)> on_ready) {
+void PortalService::start(std::function<void(bool)> on_ready, const std::string &) {
     if (!on_ready)
         return;
     auto weak = impl_->self;

@@ -22,6 +22,7 @@
 #include "ui/favorites.h"
 #include "ui/operation_bar.h"
 #include "ui/file_view.h"
+#include "ui/folio_bars.h"
 #include "ui/pane.h"
 #include "ui/picker.h"
 #include "ui/util.h"
@@ -48,6 +49,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 
 namespace flo::ui {
@@ -105,67 +107,41 @@ std::string fs_summary(const std::string &folder) {
 // The process's memory footprint (PSS on Linux, footprint on macOS), Files' live footer.
 std::string pss_text() { return platform::self_memory_label(); }
 
-// Files' status tips (status_tips.rs): each names its keys through the
-// active shortcut profile; a command without a key there is reached from
-// the command palette.
-struct Tip {
-    const char *text;
-    std::vector<Cmd> keys; // fill %1, %2, ... in order
-};
-const std::vector<Tip> &tips() {
-    static const std::vector<Tip> all = {
-        {"%1: type >command or :place and press Enter to open the filtered catalog; then pick an action or a destination.",
-         {Cmd::Location}},
-        {"Home/End go to the ends. Shift extends the range; Ctrl moves the focus without replacing marks.", {}},
-        {"Filter with *.rs or ext:pdf,md and press %1 to mark the matches. %2 clears the selection.",
-         {Cmd::SelectFiltered, Cmd::ClearSelection}},
-        {"%1 measures the listed folders and %2 the focused one; %3 reloads the folder.",
-         {Cmd::SizesListed, Cmd::SizeFocused, Cmd::Refresh}},
-        {"%1 filters names: *.pdf, ext:rs,md, type:dir, !draft. %2 marks and moves on; %3 marks without moving the focus.",
-         {Cmd::Filter, Cmd::MarkAdvance, Cmd::MarkToggle}},
-        {"File browser \xC2\xB7 Preferences (%1) \xC2\xB7 Actions (%2). %3 shows or hides hidden files.",
-         {Cmd::Settings, Cmd::Actions, Cmd::Hidden}},
-        {"%1 Groups, %2 List, %3 Columns, %4 Space and %5 Grid. Ctrl+wheel zooms the Grid.",
-         {Cmd::ViewGroups, Cmd::ViewList, Cmd::ViewColumns, Cmd::ViewSpace, Cmd::ViewGrid}},
-        {"%1 renames the focused item; %2 undoes it.", {Cmd::Rename, Cmd::Undo}},
-        {"%1 previews the selected file; Esc returns to the folder. %2 opens the actions of the focused item.",
-         {Cmd::Preview, Cmd::ContextMenu}},
-    };
-    return all;
-}
-
 } // namespace
 
 // --- Construction ---------------------------------------------------------------
 
 MainWindow::MainWindow(int W, int H, const std::string &folder, const std::string &select)
     : fo::Window(W, H, "Flo") {
-    size_range(560, 400);
+    size_range(260, 240);
     const Settings &s = App::get().settings();
     details_on_ = s.details_pane;
+    bar_at_bottom_ = s.bar_at_bottom;
+    sidebar_shown_ = false;
     build_header();
     move_area([this](int x, int y) { return free_header(x, y); });
     tab_strip_ = new fo::TabStrip(0, kHeader, W, kTabs);
-    rail_ = new fo::Sidebar(0, kTop, kRail, H - kTop - kStatus);
-    rail_->rail(true, kRail, kRailWide);
-    rail_->pinned(s.rail_pinned);
+    tab_strip_->hide();
+    rail_ = new fo::Sidebar(0, 0, 140, H);
+    rail_->rail(false);
+    rail_->hide();
     details_ = new DetailsPane(W - kInspector, kTop, kInspector, H - kTop - kStatus);
     status_ = new fo::StatusBar(0, H - kStatus, W, kStatus);
+    status_->hide();
     opbar_ = new OperationBar(0, H - kStatus - OperationBar::kHeight, W, OperationBar::kHeight);
     opbar_->reason([this](int i) { return operation_reason(i); });
     opbar_->on_run([this](int i) { run_operation(i); });
     if (!s.operation_bar)
         opbar_->hide();
+    // Folio path bar and inline TextField created last so field_ paints on top of path_bar_.
+    path_bar_ = new FolioPathBar(0, H - FolioPathBar::kHeight, W, FolioPathBar::kHeight);
+    field_ = new fo::TextField(12, H - FolioPathBar::kHeight + 3, std::max(80, W - 200), 22);
+    field_->hide();
     end();
     resizable(nullptr);
     tabs_.push_back(make_pane(folder, int(view_from_settings(s.view))));
 
-    tab_strip_->on_select([this](int i) { select_tab(i); });
-    tab_strip_->on_close([this](int i) { defer([this, i] { close_tab(i); }); });
-    tab_strip_->on_new([this] { new_tab(active_pane()->folder()); });
-    tab_strip_->on_reorder([this](int from, int to) { move_tab(from, to); });
-    tab_strip_->on_context([this](int i, int x, int y) {
-        // Files' tab menu (tab_context.rs), then Flo's New / Reopen.
+    auto tab_context = [this](int i, int x, int y) {
         const int n = int(tabs_.size());
         std::vector<fo::MenuItem> m;
         m.push_back(fo::MenuItem(fo::tr("Close tab"), "Ctrl+W", [this, i] { defer([this, i] { close_tab(i); }); }));
@@ -182,10 +158,81 @@ MainWindow::MainWindow(int W, int H, const std::string &folder, const std::strin
         m.push_back(fo::MenuItem(fo::tr("New tab"), "Ctrl+T", [this] { new_tab(active_pane()->folder()); }));
         m.push_back(fo::MenuItem(fo::tr("Reopen closed tab"), "Ctrl+Shift+T", [this] { reopen_tab(); })
                         .disabled(closed_tabs_.empty()));
-        remap_menu_keys(m);
         fo::PopupMenu::open_at(this, x, y, m);
+    };
+    folio_tabs_->on_select([this](int i) { select_tab(i); });
+    folio_tabs_->on_close([this](int i) { defer([this, i] { close_tab(i); }); });
+    folio_tabs_->on_new([this] { new_tab(active_pane()->in_recents() ? xdg::home() : active_pane()->folder()); });
+    folio_tabs_->on_sort_cycle([this](int dir) { active_pane()->step_sort(dir); });
+    folio_tabs_->on_context(tab_context);
+
+    path_bar_->on_navigate([this](const std::string &path) { active_pane()->navigate(path); });
+    path_bar_->on_edit_path([this] { edit_path(); });
+    path_bar_->on_help([this] { show_help(); });
+    path_bar_->on_new_tab([this] { new_tab(active_pane()->in_recents() ? xdg::home() : active_pane()->folder()); });
+    path_bar_->on_clear_filter([this] {
+        Pane *p = active_pane();
+        if (!p->query().empty())
+            p->set_query("");
+        if (!p->filter().empty())
+            p->set_filter("");
+        end_field();
+        update_header();
     });
-    status_->on_hint([this] { edit_path(); });
+    path_bar_->on_view_cycle([this] { active_pane()->cycle_view(); });
+    path_bar_->on_view_menu([this] { open_view_menu(); });
+    path_bar_->on_sort_menu([this] { open_sort_menu(); });
+    path_bar_->on_sort_cycle([this](int dir) { active_pane()->step_sort(dir); });
+    path_bar_->on_menu([this] { folio_menu(); });
+    path_bar_->on_close_split([this] { close_split(); });
+
+    field_->on_escape([this] {
+        Fl::remove_timeout(search_debounce, this);
+        if (field_mode_ == Field::Filter)
+            active_pane()->set_filter("");
+        else if (field_mode_ == Field::Search)
+            active_pane()->set_query("");
+        end_field();
+    });
+    field_->on_change([this] {
+        if (field_mode_ == Field::Filter) {
+            active_pane()->set_filter(field_->value());
+        } else if (field_mode_ == Field::Search) {
+            pending_search_ = field_->value();
+            Fl::remove_timeout(search_debounce, this);
+            Fl::add_timeout(0.15, search_debounce, this);
+        }
+    });
+    field_->on_enter([this] {
+        std::string text = field_->value();
+        if (field_mode_ == Field::Path) {
+            run_omnibar(text);
+        } else if (field_mode_ == Field::Search) {
+            Fl::remove_timeout(search_debounce, this);
+            active_pane()->set_query(text);
+            end_field(true);
+        } else if (!text.empty() && active_pane()->model().entries.empty()) {
+            active_pane()->set_filter("");
+            active_pane()->set_query(text);
+            end_field(true);
+        } else {
+            end_field(true);
+        }
+    });
+    field_->separators("/");
+    field_->on_key([this](int k) {
+        if (field_mode_ == Field::Path)
+            return path_key(k);
+        if ((k == FL_Down || k == FL_Tab) && field_mode_ != Field::Path) {
+            if (field_mode_ == Field::Search) {
+                Fl::remove_timeout(search_debounce, this);
+                active_pane()->set_query(field_->value());
+            }
+            end_field(true);
+            return true;
+        }
+        return false;
+    });
 
     rail_->on_width([this] { layout(); });
     rail_->on_pin([](bool on) {
@@ -241,7 +288,6 @@ MainWindow::MainWindow(int W, int H, const std::string &folder, const std::strin
     layout();
     if (!select.empty())
         tabs_[0]->select_path(path_join(folder, select));
-    Fl::add_timeout(0.5, pss_tick, this);
 }
 
 MainWindow::~MainWindow() {
@@ -249,6 +295,8 @@ MainWindow::~MainWindow() {
         *alive_ = false;
     Fl::remove_timeout(nullptr, this);
     Fl::remove_timeout(pss_tick, this);
+    Fl::remove_timeout(chord_timeout, this);
+    Fl::remove_timeout(search_debounce, this);
     // Panes go first, while the header and inspector they talk to exist.
     std::vector<Pane *> all = tabs_;
     if (dual_)
@@ -277,92 +325,30 @@ Pane *MainWindow::make_pane(const std::string &folder, int view) {
 }
 
 void MainWindow::build_header() {
+    folio_tabs_ = new FolioTabBar(0, 0, w(), FolioTabBar::kHeight);
+    folio_tabs_->hide();
     nav_ = new fo::ToolBar(12, 13, 138, 32);
     nav_->plain(true);
     nav_->metrics(30, 6);
+    nav_->hide();
     crumbs_ = new fo::Breadcrumbs(172, 12, 300, 34);
-    field_ = new fo::TextField(160, 10, 300, 38);
-    field_->hide();
+    crumbs_->hide();
     field_ok_ = new fo::IconButton(0, 10, 36, 36, "check", nullptr);
     field_cancel_ = new fo::IconButton(0, 10, 36, 36, "x", nullptr);
     field_ok_->hide();
     field_cancel_->hide();
     tools_ = new fo::ToolBar(400, 10, 300, 36);
-    tools_->on_relayout([this] { layout(); });
-
-    crumbs_->on_navigate([this](int i) {
-        const auto &segs = crumbs_->segments();
-        if (i >= 0 && i + 1 < int(segs.size()))
-            active_pane()->navigate(segs[size_t(i)].path);
-    });
-    crumbs_->on_empty_click([this] { edit_path(); });
-    field_->on_escape([this] {
-        if (field_mode_ == Field::Filter)
-            active_pane()->set_filter("");
-        else if (field_mode_ == Field::Search)
-            active_pane()->set_query("");
-        end_field();
-    });
-    field_->on_change([this] {
-        if (field_mode_ == Field::Filter)
-            active_pane()->set_filter(field_->value());
-    });
-    field_->on_enter([this] {
-        std::string text = field_->value();
-        if (field_mode_ == Field::Path) {
-            run_omnibar(text);
-        } else if (field_mode_ == Field::Search) {
-            active_pane()->set_query(text);
-            active_pane()->focus_view();
-        } else if (!text.empty() && active_pane()->model().entries.empty()) {
-            // Nothing here matches: search the subfolders for it instead.
-            active_pane()->set_filter("");
-            field_mode_ = Field::Search;
-            field_->placeholder(fo::i18n::arg(fo::tr("Search %1 and below"), active_pane()->title(true)));
-            layout();
-            update_header();
-            active_pane()->set_query(text);
-            active_pane()->focus_view();
-        } else {
-            active_pane()->focus_view(); // Files: Enter returns to the list
-        }
-    });
-    // Files' line editing: components between "/" for Ctrl+arrows,
-    // Ctrl+Backspace/Delete and double clicks.
-    field_->separators("/");
-    field_->on_key([this](int k) {
-        if (field_mode_ == Field::Path)
-            return path_key(k);
-        if ((k == FL_Down || k == FL_Tab) && field_mode_ != Field::Path) {
-            active_pane()->focus_view();
-            return true;
-        }
-        return false;
-    });
-    field_ok_->on_click([this] { run_omnibar(field_->value()); });
-    field_cancel_->on_click([this] { end_field(); });
+    tools_->hide();
 }
 
 bool MainWindow::free_header(int x, int y) const {
-    if (x < 0 || y < 0 || x >= w() || y >= kHeader)
+    if (x < 0 || y < 0 || x >= w() || y >= h())
         return false;
-    auto inside = [x, y](int rx, int ry, int rw, int rh) { return x >= rx && x < rx + rw && y >= ry && y < ry + rh; };
-    if (inside(address_x_, 10, address_w_, 38))
-        return false;
-    for (const Fl_Widget *wd : {static_cast<const Fl_Widget *>(field_), static_cast<const Fl_Widget *>(crumbs_),
-                                static_cast<const Fl_Widget *>(field_ok_), static_cast<const Fl_Widget *>(field_cancel_)})
-        if (wd->visible() && inside(wd->x(), wd->y(), wd->w(), wd->h()))
-            return false;
-    for (fo::ToolBar *bar : {nav_, tools_}) {
-        if (!bar->visible())
-            continue;
-        for (int i = 0; i < int(bar->items().size()); ++i) {
-            int bx, by, bw, bh;
-            if (bar->item_rect(i, bx, by, bw, bh) && inside(bx, by, bw, bh))
-                return false;
-        }
-    }
-    return true;
+    if (folio_tabs_ && folio_tabs_->visible() && folio_tabs_->is_free(x, y))
+        return true;
+    if (path_bar_ && path_bar_->visible() && path_bar_->is_free(x, y))
+        return true;
+    return false;
 }
 
 // --- Panes and tabs ----------------------------------------------------------------
@@ -533,8 +519,14 @@ void MainWindow::restore_session(const Session &s) {
 void MainWindow::update_tabs() {
     std::vector<std::string> labels;
     for (Pane *p : tabs_)
-        labels.push_back(p->title());
-    tab_strip_->tabs(labels, tab_);
+        labels.push_back(p->title(true));
+    if (folio_tabs_) {
+        folio_tabs_->tabs(labels, tab_);
+        if (Pane *ap = active_pane())
+            folio_tabs_->sort(ap->sort());
+    }
+    if (path_bar_)
+        path_bar_->shows_new_tab(!picker_ && tabs_.size() <= 1);
 }
 
 void MainWindow::toggle_dual() { dual_ ? close_split() : open_split(); }
@@ -582,6 +574,22 @@ void MainWindow::toggle_details() {
     details_->show_from(active_pane());
 }
 
+void MainWindow::toggle_sidebar() {
+    sidebar_shown_ = !sidebar_shown_;
+    layout();
+    if (sidebar_shown_)
+        focus_sidebar();
+    else if (Pane *p = active_pane())
+        p->focus_view();
+}
+
+void MainWindow::toggle_bar_position() {
+    bar_at_bottom_ = !bar_at_bottom_;
+    App::get().settings().bar_at_bottom = bar_at_bottom_;
+    App::get().save_settings();
+    layout();
+}
+
 // --- Layout ---------------------------------------------------------------------
 
 void MainWindow::relayout_frame(void *data) { static_cast<MainWindow *>(data)->layout(); }
@@ -590,75 +598,91 @@ void MainWindow::layout() {
     if (tabs_.empty())
         return;
     const int W = w(), H = h();
-    int rw = rail_->desired_width();
+    nav_->hide();
+    tools_->hide();
+    crumbs_->hide();
+    field_ok_->hide();
+    field_cancel_->hide();
+    tab_strip_->hide();
+    status_->hide();
+
+    int top_y = 0;
+    bool show_tabs = !picker_ && tabs_.size() > 1;
+    if (show_tabs) {
+        folio_tabs_->resize(0, 0, W, FolioTabBar::kHeight);
+        folio_tabs_->show();
+        top_y = FolioTabBar::kHeight;
+    } else {
+        folio_tabs_->hide();
+    }
+
+    int bot_y = H;
+    if (picker_bar_) {
+        bot_y -= PickerBar::kHeight;
+        picker_bar_->resize(0, bot_y, W, PickerBar::kHeight);
+    }
     const int ob = opbar_height();
-    const int pb = picker_bar_ ? PickerBar::kHeight : 0;
-    int body = std::max(40, H - kTop - kStatus - ob - pb);
-    if (picker_bar_)
-        picker_bar_->resize(0, H - kStatus - pb, W, pb);
-    rail_->resize(0, kTop, rw, body);
-    tab_strip_->resize(0, kHeader, W, kTabs);
-    status_->resize(0, H - kStatus, W, kStatus);
     if (ob) {
-        opbar_->resize(0, H - kStatus - pb - ob, W, ob);
+        bot_y -= ob;
+        opbar_->resize(0, bot_y, W, ob);
         opbar_->space(active_pane()->view() == Pane::View::Space && !split());
         opbar_->show();
     } else {
         opbar_->hide();
     }
-    bool insp = details_on_ && !dual_ && W >= 800;
+
+    path_bar_->at_bottom(bar_at_bottom_);
+    if (bar_at_bottom_) {
+        bot_y -= FolioPathBar::kHeight;
+        path_bar_->resize(0, bot_y, W, FolioPathBar::kHeight);
+    } else {
+        path_bar_->resize(0, top_y, W, FolioPathBar::kHeight);
+        top_y += FolioPathBar::kHeight;
+    }
+    path_bar_->show();
+
+    body_y_ = top_y;
+    body_h_ = std::max(40, bot_y - top_y);
+
+    int rw = 0;
+    if (sidebar_shown_) {
+        rw = std::min(160, std::max(115, int(std::lround(W * 0.38))));
+        if (W - rw < 140)
+            rw = std::max(96, W - 140);
+        rail_->resize(0, body_y_, rw, body_h_);
+        rail_->show();
+    } else {
+        rail_->hide();
+    }
+
+    bool insp = details_on_ && !dual_ && W >= 720;
     int iw = insp ? kInspector : 0;
-    details_->resize(W - kInspector, kTop, kInspector, body);
+    details_->resize(W - kInspector, body_y_, kInspector, body_h_);
     insp ? details_->show() : details_->hide();
-    int cx = rw, cw = std::max(100, W - rw - iw);
+
+    int cx = rw + (sidebar_shown_ ? 1 : 0);
+    int cw = std::max(100, W - cx - iw);
     Pane *main = tabs_[size_t(tab_)];
     if (!dual_) {
-        main->resize(cx, kTop, cw, body);
+        main->resize(cx, body_y_, cw, body_h_);
     } else {
         int half = cw / 2;
-        main->resize(cx, kTop, half, body);
-        dual_->resize(cx + half + 1, kTop, cw - half - 1, body);
+        main->resize(cx, body_y_, half, body_h_);
+        dual_->resize(cx + half + 1, body_y_, cw - half - 1, body_h_);
     }
     for (Pane *p : tabs_)
         if (p != main)
-            p->resize(cx, kTop, cw, body);
+            p->resize(cx, body_y_, cw, body_h_);
 
-    // The header (toolbar.rs): back/forward/up/refresh, the address, the controls.
-    nav_->resize(12, 13, 138, 32);
-    if (field_mode_ == Field::Path) {
-        tools_->hide();
-        crumbs_->hide();
-        field_->resize(160, 10, std::max(1, W - 264), 38);
-        address_w_ = field_->w();
+    if (field_mode_ != Field::None) {
+        path_bar_->editing(true);
+        int fx, fy, fw, fh;
+        path_bar_->field_rect(fx, fy, fw, fh);
+        field_->resize(fx, fy, fw, fh);
         field_->show();
-        field_ok_->resize(W - 84, 10, 36, 36);
-        field_cancel_->resize(W - 44, 10, 36, 36);
-        field_ok_->show();
-        field_cancel_->show();
     } else {
-        field_ok_->hide();
-        field_cancel_->hide();
-        tools_->show();
-        // Files' header from the right: the buttons take what the path
-        // chips leave above kCrumbsMin; the rest fold into one button.
-        tools_->fit_width(std::max(36, W - 210 - kCrumbsMin));
-        bool only_views = tools_->overflowing();
-        for (int i : tools_->fold().folded)
-            only_views = only_views && tools_->items()[size_t(i)].group == 1;
-        tools_->overflow_label(only_views ? fo::tr("Views") : std::string());
-        int pw = tools_->preferred_width();
-        tools_->resize(W - 12 - pw, 10, pw, 36);
-        int omni_w = std::max(1, W - 12 - pw - 14 - 168);
-        address_w_ = omni_w;
-        if (field_mode_ == Field::Filter || field_mode_ == Field::Search) {
-            crumbs_->hide();
-            field_->resize(160, 10, omni_w, 38);
-            field_->show();
-        } else {
-            field_->hide();
-            crumbs_->resize(172, 12, std::max(1, omni_w - 24), 34);
-            crumbs_->show();
-        }
+        path_bar_->editing(false);
+        field_->hide();
     }
     redraw();
 }
@@ -670,11 +694,12 @@ void MainWindow::resize(int X, int Y, int W, int H) {
 
 void MainWindow::draw() {
     fo::Window::draw();
-    // Between the two panes of the dual view: a card-colored line.
-    if (dual_ && !top_layer()) {
+    if (!top_layer()) {
         const fo::Theme &t = fo::theme();
-        fo::paint::vline(dual_->x() - 1, kTop, h() - kTop - kStatus - opbar_height() -
-                                                   (picker_bar_ ? PickerBar::kHeight : 0), t.card());
+        if (sidebar_shown_ && rail_ && rail_->visible())
+            fo::paint::vline(rail_->x() + rail_->w(), body_y_, body_h_, t.hairline());
+        if (dual_)
+            fo::paint::vline(dual_->x() - 1, body_y_, body_h_, t.hairline());
     }
 }
 
@@ -765,66 +790,23 @@ void MainWindow::hide() {
 
 void MainWindow::update_header() {
     Pane *p = active_pane();
-    if (!p)
+    if (!p || !path_bar_)
         return;
-    nav_->items({
-        {"arrow-left", fo::tr("Back"), key(Cmd::Back), false, p->can_back(), [this] { active_pane()->back(); }},
-        {"arrow-right", fo::tr("Forward"), key(Cmd::Forward), false, p->can_forward(), [this] { active_pane()->forward(); }},
-        {"chevron-up", fo::tr("Up"), key(Cmd::Parent), false, p->can_go_up(), [this] { active_pane()->go_up(); }},
-        {"refresh", fo::tr("Reload"), key(Cmd::Refresh), false, true,
-         [this] {
-             Pane *ap = active_pane();
-             ap->reload(true);
-             refresh_fs_summary(is_virtual_folder(ap->folder()) ? xdg::home() : ap->folder(), true);
-             App::get().refresh_places();
-         }},
-    });
-    using V = Pane::View;
-    auto view = [this](V v) {
-        return [this, v] {
-            active_pane()->set_view(v);
-            active_pane()->focus_view();
-        };
-    };
-    V v = p->view();
-    bool filtered = !p->filter().empty();
-    std::vector<fo::ToolBar::Item> items = {
-        {filtered ? "x" : "search", filtered ? fo::tr("Clear filter") : fo::tr("Search"), filtered ? std::string("Esc") : key(Cmd::Filter),
-         filtered || field_mode_ == Field::Filter, true,
-         [this, filtered] {
-             if (filtered) {
-                 active_pane()->set_filter("");
-                 end_field();
-             } else {
-                 begin_filter();
-             }
-         }},
-        {"pencil", fo::tr("Edit path"), key(Cmd::Location), false, true, [this] { edit_path(); }},
-    };
-    // Priorities for a narrow window (fit::fold_row): the view switcher
-    // (group 1) folds first, then the inspector and Edit path; Search,
-    // Actions and Preferences stay longest.
-    auto add = [&items](fo::ToolBar::Item it, int priority, int group = 0) {
-        it.priority = priority;
-        it.group = group;
-        items.push_back(std::move(it));
-    };
-    items[0].priority = 100;
-    items[1].priority = 60;
-    add({"groups", fo::tr("Groups"), key(Cmd::ViewGroups), v == V::Groups, true, view(V::Groups)}, 40, 1);
-    add({"list", fo::tr("List"), key(Cmd::ViewList), v == V::List, true, view(V::List)}, 40, 1);
-    add({"grid", fo::tr("Grid"), key(Cmd::ViewGrid), v == V::Grid, true, view(V::Grid)}, 40, 1);
-    add({"space", fo::tr("Space"), key(Cmd::ViewSpace), v == V::Space, true, view(V::Space)}, 40, 1);
-    add({"columns", fo::tr("Columns"), key(Cmd::ViewColumns), v == V::Columns, true, view(V::Columns)}, 40, 1);
-    add({"panel-right", fo::tr("Inspector"), key(Cmd::Inspector), details_on_ || dual_, true, [this] { toggle_details(); }},
-        50);
-    add({"actions", fo::tr("Actions"), key(Cmd::Actions), false, true, [this] { actions_menu(); }}, 90);
-    add({"settings", fo::tr("Preferences"), key(Cmd::Settings), false, true, [this] { preferences_menu(); }}, 95);
-    tools_->items(items);
-    std::vector<fo::Breadcrumbs::Segment> segs;
-    for (const auto &c : p->crumbs())
-        segs.push_back({c.first, c.second});
-    crumbs_->segments(segs);
+    path_bar_->segments(p->crumbs());
+    path_bar_->view(p->view());
+    path_bar_->sort(p->sort());
+    path_bar_->visual_mode(p->visual_mode());
+    path_bar_->pending_key(pending_key_);
+    path_bar_->shows_new_tab(!picker_ && tabs_.size() <= 1);
+    path_bar_->shows_close_split(dual_ != nullptr);
+    if (!p->query().empty())
+        path_bar_->filter_state(true, "/" + p->query());
+    else if (!p->filter().empty())
+        path_bar_->filter_state(true, p->filter());
+    else
+        path_bar_->filter_state(false);
+    if (folio_tabs_)
+        folio_tabs_->sort(p->sort());
     layout();
 }
 
@@ -888,15 +870,10 @@ void MainWindow::update_status() {
     Pane *p = active_pane();
     if (!p)
         return;
-    status_->left(p->status_text());
-    const Tip &tip = tips()[size_t(tip_) % tips().size()];
-    std::string text = fo::tr(tip.text);
-    for (Cmd c : tip.keys) {
-        std::string k = key(c);
-        text = fo::i18n::arg(text, k.empty() ? fo::tr("the command palette") : k);
+    if (path_bar_) {
+        path_bar_->visual_mode(p->visual_mode());
+        path_bar_->pending_key(pending_key_);
     }
-    status_->hint(text);
-    refresh_fs_summary(is_virtual_folder(p->folder()) ? xdg::home() : p->folder(), false);
     if (opbar_ && opbar_->visible()) {
         opbar_->space(p->view() == Pane::View::Space && !split());
         opbar_->redraw(); // the buttons follow the selection
@@ -997,7 +974,10 @@ void MainWindow::set_field_text(const std::string &text) {
     field_->insert_position(field_->size());
 }
 
-void MainWindow::show_completion(const std::string &notice) { status_->left(notice); }
+void MainWindow::show_completion(const std::string &notice) {
+    if (!notice.empty())
+        fo::Toast::show(this, notice, 2.0);
+}
 
 void MainWindow::close_path_completion() {
     if (!completion_)
@@ -1070,21 +1050,31 @@ void MainWindow::begin_filter(const std::string &text) {
 }
 
 void MainWindow::begin_search() {
+    Pane *p = active_pane();
+    if (p->in_recents())
+        return;
     field_mode_ = Field::Search;
-    field_->placeholder(fo::i18n::arg(fo::tr("Search %1 and below"), active_pane()->title(true)));
-    field_->set_text(active_pane()->query());
+    field_->placeholder(fo::i18n::arg(fo::tr("Search %1 and below"), p->title(true)));
+    field_->set_text(p->query());
     layout();
     field_->take_focus();
 }
 
+void MainWindow::search_debounce(void *data) {
+    auto *w = static_cast<MainWindow *>(data);
+    if (w->field_mode_ == Field::Search && w->active_pane()) {
+        w->active_pane()->set_query(w->pending_search_);
+        w->update_header();
+    }
+}
+
 void MainWindow::end_field(bool refocus) {
     close_path_completion();
+    Fl::remove_timeout(search_debounce, this);
     if (field_mode_ == Field::None)
         return;
-    bool keep = field_mode_ == Field::Filter && !active_pane()->filter().empty();
-    field_mode_ = keep ? Field::Filter : Field::None;
-    if (!keep)
-        field_->value("");
+    field_mode_ = Field::None;
+    field_->value("");
     layout();
     update_header();
     if (refocus)
@@ -1154,11 +1144,17 @@ void remap_menu_keys(std::vector<fo::MenuItem> &items) {
 }
 
 void MainWindow::open_menu_under(int item, std::vector<fo::MenuItem> items) {
+    (void)item;
+    open_menu_at_button(int(FolioPathBar::Button::Menu), std::move(items));
+}
+
+void MainWindow::open_menu_at_button(int button, std::vector<fo::MenuItem> items) {
     int x, y, w, h;
-    if (!tools_->item_rect(item, x, y, w, h))
-        return;
-    remap_menu_keys(items);
-    fo::PopupMenu::open_below(this, x, y, w, h, std::move(items), true);
+    if (path_bar_ && path_bar_->button_rect(FolioPathBar::Button(button), x, y, w, h)) {
+        fo::PopupMenu::open_below(this, x, y, w, h, std::move(items), true);
+    } else {
+        fo::PopupMenu::open_at(this, std::max(8, this->w() - 220), std::max(8, body_y_ + 8), std::move(items));
+    }
 }
 
 std::vector<fo::MenuItem> MainWindow::actions_items() {
@@ -1746,35 +1742,98 @@ void MainWindow::restore_file_chooser() {
 }
 
 void MainWindow::actions_menu() {
-    int n = int(tools_->items().size());
-    open_menu_under(n - 2, actions_items());
+    open_menu_at_button(int(FolioPathBar::Button::Menu), actions_items());
 }
 
 void MainWindow::preferences_menu() {
-    int n = int(tools_->items().size());
-    open_menu_under(n - 1, preferences_items());
+    open_menu_at_button(int(FolioPathBar::Button::Menu), preferences_items());
+}
+
+void MainWindow::folio_menu() {
+    using fo::MenuItem;
+    Pane *p = active_pane();
+    std::vector<MenuItem> m;
+    m.push_back(MenuItem(fo::tr("Show hidden files"), ".", [this] { active_pane()->toggle_hidden(); })
+                    .with_icon("eye")
+                    .check(p->show_hidden()));
+    m.push_back(MenuItem(fo::tr("Sidebar"), "Ctrl+E", [this] { toggle_sidebar(); })
+                    .with_icon("sidebar")
+                    .check(sidebar_shown_));
+    m.push_back(MenuItem(fo::tr("Path bar at bottom"), "Ctrl+Shift+B", [this] { toggle_bar_position(); })
+                    .check(bar_at_bottom_));
+    m.push_back(MenuItem(fo::tr("Split view"), "Ctrl+Alt+N", [this] { toggle_dual(); })
+                    .with_icon("split")
+                    .check(dual_ != nullptr));
+    m.push_back(MenuItem(fo::tr("Inspector"), "Ctrl+Alt+I", [this] { toggle_details(); })
+                    .with_icon("info")
+                    .check(details_on_));
+    m.push_back(MenuItem::separator());
+    m.push_back(MenuItem(fo::tr("New folder"), "a", [this] { active_pane()->new_folder(); })
+                    .with_icon("folder-plus")
+                    .disabled(p->in_trash()));
+    m.push_back(MenuItem(fo::tr("New tab"), "Ctrl+T", [this] {
+                    new_tab(active_pane()->in_recents() ? xdg::home() : active_pane()->folder());
+                })
+                    .with_icon("plus")
+                    .disabled(picker_ != nullptr));
+    m.push_back(MenuItem(fo::tr("New window"), "Ctrl+N", [this] {
+                    App::get().open_window(active_pane()->in_recents() ? xdg::home() : active_pane()->folder(), {});
+                }).with_icon("external-link"));
+    m.push_back(MenuItem(fo::tr("Terminal here"), "Ctrl+.", [this] {
+                    if (!open_terminal(active_pane()->folder()))
+                        active_pane()->show_message(fo::tr("No terminal was found."));
+                }).with_icon("terminal"));
+    m.push_back(MenuItem::separator());
+    m.push_back(MenuItem(fo::tr("Actions"), "", nullptr, actions_items()).with_icon("actions"));
+    m.push_back(MenuItem(fo::tr("Preferences"), "", nullptr, preferences_items()).with_icon("settings"));
+    m.push_back(MenuItem(fo::tr("Commands"), "Ctrl+Shift+P", [this] { commands(); }).with_icon("terminal"));
+    m.push_back(MenuItem(fo::tr("Shortcuts"), "?", [this] { show_help(); }).with_icon("help"));
+    open_menu_at_button(int(FolioPathBar::Button::Menu), std::move(m));
+}
+
+void MainWindow::open_sort_menu() {
+    Pane *p = active_pane();
+    const SortMode cur = p->sort();
+    const SortMode modes[] = {SortMode::Name, SortMode::Kind, SortMode::Newest, SortMode::Oldest, SortMode::Size};
+    const char *labels[] = {"Name", "Kind", "Newest", "Oldest", "Size"};
+    std::vector<fo::MenuItem> items;
+    for (int k = 0; k < 5; ++k) {
+        SortMode m = modes[k];
+        bool on = m == cur || (m == SortMode::Name && cur == SortMode::NameDesc) ||
+                  (m == SortMode::Kind && cur == SortMode::KindDesc) ||
+                  (m == SortMode::Size && cur == SortMode::SizeAsc);
+        items.push_back(fo::MenuItem(fo::tr(labels[k]), "", [this, m] { active_pane()->set_sort(m, true, true); })
+                            .with_icon(sort_visual(m).icon)
+                            .check(on));
+    }
+    open_menu_at_button(int(FolioPathBar::Button::Sort), std::move(items));
+}
+
+void MainWindow::open_view_menu() {
+    using V = Pane::View;
+    const V order[] = {V::Columns, V::List, V::Grid, V::Groups, V::Space};
+    const char *names[] = {"Columns", "List", "Grid", "Groups", "Space"};
+    const char *icons[] = {"columns", "list", "grid", "groups", "space"};
+    const char *keys[] = {"Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5"};
+    std::vector<fo::MenuItem> m;
+    for (int k = 0; k < 5; ++k) {
+        V v = order[k];
+        m.push_back(fo::MenuItem(fo::tr(names[k]), keys[k], [this, v] {
+                        active_pane()->set_view(v);
+                        active_pane()->focus_view();
+                    })
+                        .with_icon(icons[k])
+                        .check(active_pane()->view() == v));
+    }
+    open_menu_at_button(int(FolioPathBar::Button::View), std::move(m));
 }
 
 void MainWindow::commands() { run_omnibar(">"); }
 
-// Files' "Cambiar vista" (Action::ViewMenu): from the keyboard, the folded
-// header column when the views are folded into it, a menu of the views
-// under the Groups button otherwise.
 void MainWindow::change_view() {
     if (field_mode_ == Field::Path)
         end_field(false);
-    if (tools_->folded(2) && tools_->open_overflow(true))
-        return;
-    using V = Pane::View;
-    std::vector<fo::MenuItem> m;
-    const char *names[] = {"Groups", "List", "Columns", "Space", "Grid"};
-    const Cmd cmds[] = {Cmd::ViewGroups, Cmd::ViewList, Cmd::ViewColumns, Cmd::ViewSpace, Cmd::ViewGrid};
-    for (int k = 0; k < 5; ++k)
-        m.push_back(fo::MenuItem(fo::tr(names[k]), primary_chord(ShortcutProfile::Files, cmds[k]), [this, k] {
-                        active_pane()->set_view(V(k));
-                        active_pane()->focus_view();
-                    }).check(active_pane()->view() == V(k)));
-    open_menu_under(2, m);
+    open_view_menu();
 }
 
 // --- Rail ------------------------------------------------------------------------------
@@ -2309,38 +2368,362 @@ void MainWindow::sidebar_context(const fo::SidebarRow &r, int x, int y) {
 }
 
 void MainWindow::focus_sidebar() {
+    if (!sidebar_shown_) {
+        sidebar_shown_ = true;
+        layout();
+    }
+    fo::set_focus_visible(true);
     std::string here = place_for(active_pane()->folder());
     const auto &rows = rail_->rows();
     for (size_t i = 0; i < rows.size(); ++i)
         if (rows[i].id == here)
             rail_->set_cursor(int(i));
     rail_->take_focus();
+    rail_->redraw();
 }
 
 void MainWindow::cycle_focus(bool back) {
-    // Files: Tab switches between the panes of the dual view; with one
-    // pane it goes to the rail and back.
     fo::set_focus_visible(true);
-    bool in_rail = Fl::focus() == rail_;
-    if (dual_ && !in_rail) {
-        (active_ == 0 ? dual_ : tabs_[size_t(tab_)])->focus_view();
-    } else if (in_rail) {
+    // Cycle across visible targets only: sidebar (if open), tab pane, dual pane (if split).
+    std::vector<int> targets; // 0 = sidebar, 1 = tab pane, 2 = dual pane
+    if (sidebar_shown_ && rail_->visible())
+        targets.push_back(0);
+    targets.push_back(1);
+    if (dual_)
+        targets.push_back(2);
+    if (targets.size() <= 1) {
         active_pane()->focus_view();
-    } else {
-        (void)back;
-        focus_sidebar();
+        redraw();
+        return;
     }
+    int cur = Fl::focus() == rail_ ? 0 : (active_ == 1 && dual_ ? 2 : 1);
+    int idx = 0;
+    for (size_t i = 0; i < targets.size(); ++i)
+        if (targets[i] == cur)
+            idx = int(i);
+    int next = targets[size_t((idx + (back ? -1 : 1) + int(targets.size())) % int(targets.size()))];
+    if (next == 0)
+        focus_sidebar();
+    else if (next == 2 && dual_)
+        dual_->focus_view();
+    else
+        tabs_[size_t(tab_)]->focus_view();
     redraw();
 }
 
-bool MainWindow::intercept(int event) {
-    if (event == FL_KEYBOARD && Fl::event_key() == FL_Tab && !modal_open() &&
-        !(Fl::event_state() & (FL_CTRL | FL_ALT | FL_META))) {
-        if (dynamic_cast<Fl_Input_ *>(Fl::focus()))
-            return false; // fields: Tab completes or moves on
-        cycle_focus(Fl::event_state() & FL_SHIFT);
+void MainWindow::set_pending_key(const std::string &k) {
+    pending_key_ = k;
+    Fl::remove_timeout(chord_timeout, this);
+    if (!pending_key_.empty())
+        Fl::add_timeout(1.0, chord_timeout, this);
+    if (path_bar_)
+        path_bar_->pending_key(pending_key_);
+}
+
+void MainWindow::clear_pending_key() {
+    if (pending_key_.empty())
+        return;
+    pending_key_.clear();
+    Fl::remove_timeout(chord_timeout, this);
+    if (path_bar_)
+        path_bar_->pending_key("");
+}
+
+void MainWindow::chord_timeout(void *data) { static_cast<MainWindow *>(data)->clear_pending_key(); }
+
+bool MainWindow::handle_escape() {
+    Pane *p = active_pane();
+    if (field_mode_ != Field::None) {
+        Fl::remove_timeout(search_debounce, this);
+        if (field_mode_ == Field::Filter)
+            p->set_filter("");
+        else if (field_mode_ == Field::Search)
+            p->set_query("");
+        end_field();
         return true;
     }
+    if (p->busy()) {
+        p->cancel_busy();
+        return true;
+    }
+    if (!pending_key_.empty()) {
+        clear_pending_key();
+        return true;
+    }
+    if (p->visual_mode()) {
+        p->exit_visual(true);
+        return true;
+    }
+    if (p->has_message()) {
+        p->dismiss_message();
+        return true;
+    }
+    if (p->escape()) {
+        update_header();
+        return true;
+    }
+    if (picker_) {
+        picker_cancel();
+        return true;
+    }
+    return false;
+}
+
+bool MainWindow::handle_sidebar_key(int k, int st, char ch) {
+    const bool ctrl = (st & FL_CTRL) != 0, alt = (st & FL_ALT) != 0, shift = (st & FL_SHIFT) != 0,
+               meta = (st & FL_META) != 0;
+    if (ctrl || alt || meta)
+        return false;
+    const auto &rows = rail_->rows();
+    const int n = int(rows.size());
+    if (k == FL_Escape) {
+        active_pane()->focus_view();
+        return true;
+    }
+    if (ch == '?') {
+        show_help();
+        return true;
+    }
+    if (k == 'q') {
+        hide();
+        return true;
+    }
+    if (n <= 0)
+        return false;
+    fo::set_focus_visible(true);
+    int cur = std::clamp(rail_->cursor(), 0, n - 1);
+    if (k == FL_Down || (k == 'j' && !shift)) {
+        rail_->set_cursor((cur + 1) % n);
+        return true;
+    }
+    if (k == FL_Up || (k == 'k' && !shift)) {
+        rail_->set_cursor((cur - 1 + n) % n);
+        return true;
+    }
+    if (k == FL_Home || (k == 'g' && !shift)) {
+        rail_->set_cursor(0);
+        return true;
+    }
+    if (k == FL_End || (k == 'g' && shift)) {
+        rail_->set_cursor(n - 1);
+        return true;
+    }
+    if (k == FL_Enter || k == FL_KP_Enter || k == FL_Right || (k == 'l' && !shift)) {
+        fo::SidebarRow r = rows[size_t(cur)];
+        activate_row(r);
+        if (!typing())
+            active_pane()->focus_view();
+        return true;
+    }
+    if (k == FL_Delete) {
+        fo::SidebarRow r = rows[size_t(cur)];
+        if (r.section == marks_sec_ && !r.id.empty() && r.id[0] == '/') {
+            active_pane()->toggle_pin(r.id);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MainWindow::handle_pane_key(int k, int st, char ch) {
+    const bool ctrl = (st & FL_CTRL) != 0, alt = (st & FL_ALT) != 0, shift = (st & FL_SHIFT) != 0,
+               meta = (st & FL_META) != 0;
+    Pane *p = active_pane();
+    if (!p)
+        return false;
+
+    if (k == FL_Escape && !ctrl && !alt && !meta)
+        return handle_escape();
+
+    // Pending two-key Vim chords (dd, yy, yp, gg, gh, gt, gT).
+    if (!pending_key_.empty() && !ctrl && !alt && !meta) {
+        std::string chord = pending_key_;
+        clear_pending_key();
+        if (chord == "d" && k == 'd' && !shift) {
+            p->delete_selected();
+            return true;
+        }
+        if (chord == "y" && k == 'y' && !shift) {
+            p->copy(false);
+            return true;
+        }
+        if (chord == "y" && k == 'p' && !shift) {
+            p->copy_path();
+            return true;
+        }
+        if (chord == "g") {
+            if (k == 'g' && !shift) {
+                p->vim_jump(0, false);
+                return true;
+            }
+            if (k == 'h' && !shift) {
+                p->go_home();
+                return true;
+            }
+            if (k == 't' && !shift && !picker_) {
+                if (tabs_.size() > 1)
+                    select_tab((tab_ + 1) % int(tabs_.size()));
+                return true;
+            }
+            if (k == 't' && shift && !picker_) {
+                if (tabs_.size() > 1)
+                    select_tab((tab_ + int(tabs_.size()) - 1) % int(tabs_.size()));
+                return true;
+            }
+        }
+        return true; // Unmatched second key cancels the chord cleanly.
+    }
+
+    // Ctrl half-page motion (Ctrl+D / Ctrl+U).
+    if (ctrl && !alt && !meta && !shift) {
+        if (k == 'd') {
+            p->vim_half_page(1, false);
+            return true;
+        }
+        if (k == 'u') {
+            p->vim_half_page(-1, false);
+            return true;
+        }
+    }
+
+    if (ctrl || alt || meta)
+        return false;
+
+    // Single-key Vim & Folio navigation/operations.
+    if (k == FL_Down || k == 'j') {
+        p->vim_move(1, 0, shift);
+        return true;
+    }
+    if (k == FL_Up || k == 'k') {
+        p->vim_move(-1, 0, shift);
+        return true;
+    }
+    if (k == FL_Home) {
+        p->vim_jump(0, shift);
+        return true;
+    }
+    if (k == FL_End) {
+        p->vim_jump(std::max(0, p->files()->count() - 1), shift);
+        return true;
+    }
+    if (k == 'h' || k == FL_Left) {
+        if (k == 'h' && shift) {
+            p->back();
+            return true;
+        }
+        if (p->view() == Pane::View::Grid)
+            p->vim_move(0, -1, shift);
+        else
+            p->go_up();
+        return true;
+    }
+    if (k == 'l' || k == FL_Right) {
+        if (k == 'l' && shift) {
+            p->forward();
+            return true;
+        }
+        if (p->view() == Pane::View::Grid) {
+            p->vim_move(0, 1, shift);
+        } else if (p->current() >= 0) {
+            p->open_index(p->current());
+        }
+        return true;
+    }
+    if (k == 'v' && !shift) {
+        p->toggle_visual();
+        return true;
+    }
+    if (k == 'g') {
+        if (shift)
+            p->vim_jump(std::max(0, p->files()->count() - 1), false);
+        else
+            set_pending_key("g");
+        return true;
+    }
+    if (k == 'd') {
+        if (shift)
+            p->confirm_delete(p->selected_paths(), true);
+        else
+            set_pending_key("d");
+        return true;
+    }
+    if (k == 'y' && !shift) {
+        set_pending_key("y");
+        return true;
+    }
+    if (k == 'p') {
+        if (shift)
+            p->toggle_pin();
+        else
+            p->paste();
+        return true;
+    }
+    if (k == 'x' && !shift) {
+        p->copy(true);
+        return true;
+    }
+    if (k == 'r') {
+        if (shift) {
+            p->reload(true);
+            App::get().refresh_places();
+        } else if (!p->in_trash()) {
+            p->rename();
+        }
+        return true;
+    }
+    if (k == 'a' && !shift) {
+        if (!p->in_trash())
+            p->new_folder();
+        return true;
+    }
+    if (k == 'o' && !shift) {
+        if (p->current() >= 0)
+            p->open_index(p->current());
+        return true;
+    }
+    if (k == 'u' && !shift) {
+        p->undo();
+        return true;
+    }
+    if (k == 's') {
+        p->step_sort(shift ? -1 : 1);
+        return true;
+    }
+    if (ch == '.') {
+        p->toggle_hidden();
+        return true;
+    }
+    if (ch == '-' || k == FL_BackSpace) {
+        p->go_up();
+        return true;
+    }
+    if (ch == '/') {
+        begin_search();
+        return true;
+    }
+    if (k == ' ' && !shift) {
+        p->preview();
+        return true;
+    }
+    if (ch == '?') {
+        show_help();
+        return true;
+    }
+    if (k == 'q') {
+        hide();
+        return true;
+    }
+    if (k == FL_Delete) {
+        if (shift)
+            p->confirm_delete(p->selected_paths(), true);
+        else
+            p->delete_selected();
+        return true;
+    }
+    return false;
+}
+
+bool MainWindow::intercept(int event) {
     if (event == FL_PUSH && (Fl::event_button() == FL_BACK_MOUSE || Fl::event_button() == FL_FORWARD_MOUSE) &&
         !modal_open()) {
         Pane *p = active_pane();
@@ -2351,229 +2734,281 @@ bool MainWindow::intercept(int event) {
         Fl::event_button() == FL_BACK_MOUSE ? p->back() : p->forward();
         return true;
     }
-    return false;
+    if (event != FL_KEYBOARD || modal_open())
+        return false;
+    if (dynamic_cast<Fl_Input_ *>(Fl::focus()))
+        return false;
+
+    const int k = Fl::event_key();
+    const int st = Fl::event_state();
+    const bool ctrl = (st & FL_CTRL) != 0, alt = (st & FL_ALT) != 0, shift = (st & FL_SHIFT) != 0,
+               meta = (st & FL_META) != 0;
+    const char *txt = Fl::event_text();
+    const char ch = (txt && Fl::event_length() == 1) ? txt[0] : 0;
+
+    // Never break a pending chord on modifier-only presses.
+    switch (k) {
+    case FL_Shift_L: case FL_Shift_R: case FL_Control_L: case FL_Control_R:
+    case FL_Alt_L: case FL_Alt_R: case FL_Meta_L: case FL_Meta_R: case FL_Caps_Lock:
+        return false;
+    default:
+        break;
+    }
+
+    // Window-wide shortcuts (work from both sidebar and file pane).
+    if (k == FL_Tab && !ctrl && !alt && !meta) {
+        clear_pending_key();
+        cycle_focus(shift);
+        return true;
+    }
+    if (k == FL_F + 1 && !ctrl && !alt && !meta) {
+        clear_pending_key();
+        show_help();
+        return true;
+    }
+    if (k == FL_F + 2 && !ctrl && !alt && !meta && !shift) {
+        clear_pending_key();
+        if (!active_pane()->in_trash())
+            active_pane()->rename();
+        return true;
+    }
+    if (k == FL_F + 5 && !ctrl && !alt && !meta && !shift) {
+        clear_pending_key();
+        active_pane()->reload(true);
+        App::get().refresh_places();
+        return true;
+    }
+    if (k == FL_F + 9 && !ctrl && !alt && !meta && !shift) {
+        clear_pending_key();
+        toggle_dual();
+        return true;
+    }
+    if ((k == FL_Menu && !ctrl && !alt && !meta) || (k == FL_F + 10 && shift && !ctrl && !alt && !meta) ||
+        ((k == FL_Enter || k == FL_KP_Enter) && alt && !ctrl && !meta)) {
+        clear_pending_key();
+        active_pane()->menu_from_keyboard();
+        return true;
+    }
+
+    // Alt+... shortcuts.
+    if (alt && !ctrl && !meta && !shift) {
+        if (k >= '1' && k <= '9' && !picker_ && tabs_.size() > 1) {
+            clear_pending_key();
+            int idx = (k == '9') ? int(tabs_.size()) - 1 : (k - '1');
+            if (idx < int(tabs_.size()))
+                select_tab(idx);
+            return true;
+        }
+        if (k == 'd') {
+            clear_pending_key();
+            edit_path();
+            return true;
+        }
+        if (k == FL_Left) {
+            clear_pending_key();
+            active_pane()->back();
+            return true;
+        }
+        if (k == FL_Right) {
+            clear_pending_key();
+            active_pane()->forward();
+            return true;
+        }
+        if (k == FL_Up) {
+            clear_pending_key();
+            active_pane()->go_up();
+            return true;
+        }
+        if (k == FL_Home) {
+            clear_pending_key();
+            active_pane()->go_home();
+            return true;
+        }
+    }
+
+    // Ctrl+Alt+... shortcuts.
+    if (ctrl && alt && !meta) {
+        if (k == 'n' && !shift) {
+            clear_pending_key();
+            toggle_dual();
+            return true;
+        }
+        if (k == 'i' && !shift) {
+            clear_pending_key();
+            toggle_details();
+            return true;
+        }
+        if (k == 'b' && !shift) {
+            clear_pending_key();
+            toggle_operation_bar();
+            return true;
+        }
+    }
+
+    // Ctrl+... and Ctrl+Shift+... shortcuts.
+    if (ctrl && !alt && !meta) {
+        if (k == FL_Tab || k == FL_Page_Down || k == ']') {
+            if (!picker_ && tabs_.size() > 1) {
+                clear_pending_key();
+                if (k == FL_Page_Down && shift)
+                    move_tab(tab_, tab_ + 1);
+                else if (k == FL_Tab && shift)
+                    select_tab((tab_ + int(tabs_.size()) - 1) % int(tabs_.size()));
+                else
+                    select_tab((tab_ + 1) % int(tabs_.size()));
+                return true;
+            }
+        }
+        if (k == FL_Page_Up || k == '[') {
+            if (!picker_ && tabs_.size() > 1) {
+                clear_pending_key();
+                if (k == FL_Page_Up && shift)
+                    move_tab(tab_, tab_ - 1);
+                else
+                    select_tab((tab_ + int(tabs_.size()) - 1) % int(tabs_.size()));
+                return true;
+            }
+        }
+        if (!shift) {
+            switch (k) {
+            case '1': clear_pending_key(); active_pane()->set_view(Pane::View::Columns); return true;
+            case '2': clear_pending_key(); active_pane()->set_view(Pane::View::List); return true;
+            case '3': clear_pending_key(); active_pane()->set_view(Pane::View::Grid); return true;
+            case '4': clear_pending_key(); active_pane()->set_view(Pane::View::Groups); return true;
+            case '5': clear_pending_key(); active_pane()->set_view(Pane::View::Space); return true;
+            case 'e': clear_pending_key(); toggle_sidebar(); return true;
+            case 't':
+                if (!picker_) {
+                    clear_pending_key();
+                    new_tab(active_pane()->in_recents() ? xdg::home() : active_pane()->folder());
+                    return true;
+                }
+                break;
+            case 'w':
+                clear_pending_key();
+                if (dual_)
+                    close_split();
+                else if (tabs_.size() > 1)
+                    defer([this] { close_tab(tab_); });
+                return true;
+            case 'n':
+                clear_pending_key();
+                App::get().open_window(active_pane()->in_recents() ? xdg::home() : active_pane()->folder(), {});
+                return true;
+            case 'l': clear_pending_key(); edit_path(); return true;
+            case 'f': clear_pending_key(); begin_filter(); return true;
+            case 'h': clear_pending_key(); active_pane()->toggle_hidden(); return true;
+            case 'r':
+            case 'y': clear_pending_key(); active_pane()->redo(); return true;
+            case 'z': clear_pending_key(); active_pane()->undo(); return true;
+            case 'p': clear_pending_key(); active_pane()->toggle_pin(); return true;
+            case 'c': clear_pending_key(); active_pane()->copy(false); return true;
+            case 'x': clear_pending_key(); active_pane()->copy(true); return true;
+            case 'v': clear_pending_key(); active_pane()->paste(); return true;
+            case 'a': clear_pending_key(); active_pane()->select_all(); return true;
+            case '=':
+            case '+': clear_pending_key(); active_pane()->zoom_step(1); return true;
+            case '-': clear_pending_key(); active_pane()->zoom_step(-1); return true;
+            case '0': clear_pending_key(); active_pane()->zoom_step(0); return true;
+            case '.':
+                clear_pending_key();
+                if (!open_terminal(active_pane()->folder()))
+                    active_pane()->show_message(fo::tr("No terminal was found."));
+                return true;
+            default:
+                break;
+            }
+        } else {
+            switch (k) {
+            case 'b': clear_pending_key(); toggle_bar_position(); return true;
+            case 't': clear_pending_key(); reopen_tab(); return true;
+            case 'n':
+                clear_pending_key();
+                if (!active_pane()->in_trash())
+                    active_pane()->new_folder();
+                return true;
+            case 'd':
+                clear_pending_key();
+                if (!active_pane()->in_trash())
+                    active_pane()->duplicate();
+                return true;
+            case 'c': clear_pending_key(); active_pane()->copy_path(); return true;
+            case 'f': clear_pending_key(); begin_search(); return true;
+            case 'z': clear_pending_key(); active_pane()->redo(); return true;
+            case 'p': clear_pending_key(); commands(); return true;
+            case '=':
+            case '+': clear_pending_key(); active_pane()->zoom_step(1); return true;
+            default:
+                break;
+            }
+        }
+    }
+
+    if (Fl::focus() == rail_)
+        return handle_sidebar_key(k, st, ch);
+    return handle_pane_key(k, st, ch);
 }
 
 // --- Keys ---------------------------------------------------------------------------
 
 void MainWindow::show_help() {
-    // Files' help prints the active profile's chords; rows whose commands
-    // have none in it are left out.
-    // Two commands' first chords; "Ctrl+Shift+PgUp / PgDn" when they share
-    // two modifiers.
-    auto both = [this](Cmd a, Cmd b) {
-        std::string x = key(a), y = key(b);
-        if (x.empty() || y.empty())
-            return x.empty() ? y : x;
-        size_t cut = x.rfind('+');
-        if (cut != std::string::npos && std::count(x.begin(), x.begin() + long(cut), '+') >= 1 &&
-            y.compare(0, cut + 1, x, 0, cut + 1) == 0 && y.find('+', cut + 1) == std::string::npos)
-            y = y.substr(cut + 1);
-        return x + " / " + y;
-    };
-    const bool nautilus = App::get().settings().shortcuts == ShortcutProfile::Nautilus;
-    // The five views in the profile's key order (Nautilus: List, Grid,
-    // Groups, Columns, Space), "Ctrl+1 … 5" when they run in sequence.
-    auto views = [this, nautilus] {
-        const Cmd order_files[] = {Cmd::ViewGroups, Cmd::ViewList, Cmd::ViewColumns, Cmd::ViewSpace, Cmd::ViewGrid};
-        const Cmd order_nautilus[] = {Cmd::ViewList, Cmd::ViewGrid, Cmd::ViewGroups, Cmd::ViewColumns, Cmd::ViewSpace};
-        const Cmd *order = nautilus ? order_nautilus : order_files;
-        bool sequence = true;
-        std::string out;
-        for (int i = 0; i < 5; ++i) {
-            std::string k = key(order[i]);
-            sequence = sequence && k == "Ctrl+" + std::to_string(i + 1);
-            out += (out.empty() ? "" : " \xC2\xB7 ") + k;
-        }
-        return sequence ? std::string("Ctrl+1 \xE2\x80\xA6 5") : out;
-    };
     std::vector<std::pair<std::string, std::string>> rows = {
-        {fo::tr("Profile"), nautilus ? fo::tr("Shortcuts: Nautilus") : fo::tr("Shortcuts: Files")},
-        {fo::tr("Type"), fo::tr("Filter this folder (Esc clears)")},
-        {keys(Cmd::Filter), fo::tr("Edit the filter")},
-        {keys(Cmd::Location), fo::tr("Edit the path; >command or :place opens a catalog")},
-        {keys(Cmd::Commands), fo::tr("Commands")},
-        {keys(Cmd::Search), fo::tr("Search in subfolders")},
-        {keys(Cmd::Open), fo::tr("Open")},
-        {keys(Cmd::Parent), fo::tr("Go to the parent folder")},
-        {both(Cmd::Back, Cmd::Forward), fo::tr("Back / forward")},
-        {keys(Cmd::Home), fo::tr("Go home")},
-        {views(), nautilus ? fo::tr("List, Grid, Groups, Columns, Space") : fo::tr("Groups, List, Columns, Space, Grid")},
-        {key(Cmd::ZoomIn) + " / " + key(Cmd::ZoomOut) + " / " + key(Cmd::ZoomReset),
-         fo::tr("Zoom the Grid in / out / reset")},
-        {keys(Cmd::Preview), fo::tr("Preview")},
-        {both(Cmd::SelectAll, Cmd::InvertSelection), fo::tr("Select all / invert the selection")},
-        {keys(Cmd::MarkAdvance), fo::tr("Mark and move on")},
-        {keys(Cmd::MarkToggle), fo::tr("Mark without moving")},
-        {keys(Cmd::ClearSelection), fo::tr("Clear the selection")},
-        {keys(Cmd::Rename), fo::tr("Rename")},
-        {both(Cmd::CopyFiles, Cmd::MoveFiles), fo::tr("Copy / move (to the other pane)")},
-        {keys(Cmd::NewFolder), fo::tr("New folder")},
-        {keys(Cmd::NewFile), fo::tr("New file")},
-        {keys(Cmd::NewWindow), fo::tr("New window")},
-        {keys(Cmd::Trash), fo::tr("Move to the trash")},
-        {"Ctrl+C / X / V", fo::tr("Copy, cut, paste files")},
-        {keys(Cmd::CopyPath), fo::tr("Copy the path")},
-        {both(Cmd::Undo, Cmd::Redo), fo::tr("Undo / redo")},
-        {both(Cmd::TabNew, Cmd::TabClose), fo::tr("New tab / close tab")},
-        {both(Cmd::TabNext, Cmd::TabReopen), fo::tr("Next tab / reopen a closed tab")},
-        {both(Cmd::TabMoveLeft, Cmd::TabMoveRight), fo::tr("Move the active tab left/right")},
-        {keys(Cmd::DualPane) + " / Tab", fo::tr("Dual pane / switch pane")},
-        {keys(Cmd::FocusCycle), fo::tr("Switch pane, or the sidebar and the list")},
-        {keys(Cmd::RailToggle), fo::tr("Keep the sidebar open")},
-        {keys(Cmd::SizeFocused), fo::tr("Calculate the folder's size")},
-        {keys(Cmd::Hidden), fo::tr("Show hidden files")},
-        {keys(Cmd::BookmarkAdd), fo::tr("Pin the folder")},
-        {keys(Cmd::Bookmarks), fo::tr("Favorites and places")},
-        {both(Cmd::StarToggle, Cmd::GoStarred), fo::tr("Star / open Starred")},
-        {keys(Cmd::Inspector), fo::tr("Inspector")},
-        {keys(Cmd::Properties), fo::tr("Properties and permissions")},
-        {keys(Cmd::OperationBar), fo::tr("MC operation bar")},
-        {both(Cmd::Actions, Cmd::Settings), fo::tr("Actions / Preferences")},
-        {keys(Cmd::Refresh), fo::tr("Reload")},
-        {keys(Cmd::ContextMenu), fo::tr("Context menu")},
-        {keys(Cmd::Help), fo::tr("Show these shortcuts")},
+        {"j / k / Up / Down", fo::tr("Move cursor (wraps at ends)")},
+        {"J / K / Shift+Arrows", fo::tr("Extend range selection")},
+        {"v", fo::tr("Toggle VISUAL range selection")},
+        {"h / l / Enter / o", fo::tr("Parent folder / open item")},
+        {"gg / G", fo::tr("Jump to first / last item")},
+        {"Ctrl+D / Ctrl+U", fo::tr("Half-page down / up")},
+        {"H / L / Alt+Left / Right", fo::tr("Back / forward in history")},
+        {"- / Backspace / Alt+Up", fo::tr("Go to parent folder")},
+        {"gh / Alt+Home", fo::tr("Go home")},
+        {"/", fo::tr("Live recursive search")},
+        {"Ctrl+F", fo::tr("Filter current folder")},
+        {"Ctrl+L / Alt+D", fo::tr("Edit path (or >command / :place)")},
+        {"yy / x / p", fo::tr("Copy / cut / paste files")},
+        {"yp / Ctrl+Shift+C", fo::tr("Copy path")},
+        {"dd / Delete", fo::tr("Move to trash")},
+        {"D / Shift+Delete", fo::tr("Delete permanently")},
+        {"r / F2", fo::tr("Rename")},
+        {"a / Ctrl+Shift+N", fo::tr("New folder")},
+        {"Ctrl+Shift+D", fo::tr("Duplicate")},
+        {"u / Ctrl+R", fo::tr("Undo / redo")},
+        {"P / Ctrl+P", fo::tr("Pin / unpin folder")},
+        {"s / S", fo::tr("Cycle sort forward / backward")},
+        {". / Ctrl+H", fo::tr("Show / hide hidden files")},
+        {"R / F5", fo::tr("Reload folder")},
+        {"Space", fo::tr("Quick preview")},
+        {"Ctrl+1 .. 5", fo::tr("Columns, List, Grid, Groups, Space")},
+        {"Ctrl+E", fo::tr("Toggle & focus sidebar")},
+        {"Ctrl+Shift+B", fo::tr("Move path bar bottom / top")},
+        {"Ctrl+T / Ctrl+W", fo::tr("New tab / close split or tab")},
+        {"gt / gT / Ctrl+[ / ]", fo::tr("Next / previous tab")},
+        {"Alt+1 .. 9", fo::tr("Switch to tab 1..8 or last")},
+        {"Ctrl+Alt+N / F9", fo::tr("Toggle split view")},
+        {"Tab / Shift+Tab", fo::tr("Cycle focus (sidebar / panes)")},
+        {"Ctrl+N", fo::tr("New window")},
+        {"Alt+Enter / Menu", fo::tr("Item context menu")},
+        {"Ctrl+Shift+P", fo::tr("Command palette")},
+        {"? / F1", fo::tr("Show these shortcuts")},
+        {"q", fo::tr("Close window")},
     };
-    std::vector<std::pair<std::string, std::string>> shown;
-    for (auto &r : rows)
-        if (!r.first.empty())
-            shown.push_back(std::move(r));
-    fo::HelpOverlay::show(this, shown);
+    fo::HelpOverlay::show(this, rows);
 }
 
 void MainWindow::build_shortcuts() {
     for (const std::string &spec : shortcut_specs())
         remove_shortcut(spec);
-    const ShortcutProfile profile = App::get().settings().shortcuts;
     auto P = [this] { return active_pane(); };
-    // Files' table (core/shortcuts.h): every chord of the active profile,
-    // plus its unprinted layout variants. "Enter" stays with the views.
-    auto bind = [this, profile](Cmd c, std::function<void()> fn) {
-        std::vector<std::string> specs = chords(profile, c);
-        for (const auto &a : aliases(profile, c))
-            specs.push_back(a);
-        for (const auto &spec : specs)
-            if (spec != "Enter")
-                shortcut(spec, fn);
-    };
-    using V = Pane::View;
-    bind(Cmd::ViewGroups, [P] { P()->set_view(V::Groups); });
-    bind(Cmd::ViewList, [P] { P()->set_view(V::List); });
-    bind(Cmd::ViewColumns, [P] { P()->set_view(V::Columns); });
-    bind(Cmd::ViewSpace, [P] { P()->set_view(V::Space); });
-    bind(Cmd::ViewGrid, [P] { P()->set_view(V::Grid); });
-    bind(Cmd::ZoomIn, [P] { P()->zoom_step(1); });
-    bind(Cmd::ZoomOut, [P] { P()->zoom_step(-1); });
-    bind(Cmd::ZoomReset, [P] { P()->zoom_step(0); });
-    bind(Cmd::Commands, [this] { commands(); });
-    bind(Cmd::Help, [this] { show_help(); });
-    bind(Cmd::TabNew, [this] { new_tab(active_pane()->in_recents() ? xdg::home() : active_pane()->folder()); });
-    bind(Cmd::TabClose, [this] { defer([this] { close_tab(tab_); }); });
-    bind(Cmd::TabReopen, [this] { reopen_tab(); });
-    bind(Cmd::TabNext, [this] { select_tab((tab_ + 1) % int(tabs_.size())); });
-    bind(Cmd::TabPrev, [this] { select_tab((tab_ + int(tabs_.size()) - 1) % int(tabs_.size())); });
-    bind(Cmd::TabMoveLeft, [this] { move_tab(tab_, tab_ - 1); });
-    bind(Cmd::TabMoveRight, [this] { move_tab(tab_, tab_ + 1); });
-    bind(Cmd::FocusRail, [this] { focus_sidebar(); });
-    // Nautilus' F6: the other pane of the dual view, else the rail and back.
-    bind(Cmd::FocusCycle, [this] { cycle_focus(false); });
-    // Nautilus' F9: the rail stays open, or not.
-    bind(Cmd::RailToggle, [this] { toggle_rail_pin(); });
-    // Files: the favorites hub (favorites, XDG places and history, labels).
-    bind(Cmd::Bookmarks, [this] { FavoritesHub::open(this, active_pane()); });
-    bind(Cmd::StarToggle, [P] { P()->toggle_star(); });
-    bind(Cmd::GoStarred, [P] { P()->navigate(kStarred); });
-    bind(Cmd::DualPane, [this] { toggle_dual(); });
-    bind(Cmd::OperationBar, [this] { toggle_operation_bar(); });
-    bind(Cmd::Search, [this] { begin_search(); });
-    bind(Cmd::Filter, [this] { begin_filter(); });
-    bind(Cmd::SizeFocused, [P] { P()->measure_focused(); });
-    bind(Cmd::SizesListed, [P] { P()->measure_listed(); });
-    bind(Cmd::BookmarkAdd, [P] { P()->toggle_pin(); });
-    bind(Cmd::MarkAdvance, [P] { P()->mark_and_advance(); });
-    bind(Cmd::MarkToggle, [P] { P()->toggle_mark(); });
-    bind(Cmd::OpenWith, [P] { P()->menu_from_keyboard(); });
-    bind(Cmd::Terminal, [P] {
-        if (!open_terminal(P()->folder()))
-            P()->show_message(fo::tr("No terminal was found."));
-    });
-    bind(Cmd::CopyPath, [P] { P()->copy_path(); });
-    bind(Cmd::Preview, [P] { P()->preview(); });
-    bind(Cmd::Trash, [P] { P()->delete_selected(); });
-    bind(Cmd::DeletePermanently, [P] {
-        if (P()->in_trash())
-            P()->confirm_delete(P()->selected_paths());
-        else
-            P()->delete_selected();
-    });
-    bind(Cmd::Breadcrumbs, [this] { crumbs_->open_fold(); });
-    // Nautilus' Alt+Down opens the focused item (Enter stays with the views).
-    bind(Cmd::Open, [P] {
-        if (P()->current() >= 0)
-            P()->open_path(P()->current_path());
-    });
-    bind(Cmd::OpenInTab, [P, this] {
-        if (const Entry *e = P()->current_entry(); e && e->is_dir)
-            new_tab(P()->current_path());
-    });
-    bind(Cmd::OpenInBackground, [P, this] {
-        if (const Entry *e = P()->current_entry(); e && e->is_dir)
-            new_tab(P()->current_path(), true);
-    });
-    bind(Cmd::Back, [P] { P()->back(); });
-    bind(Cmd::Forward, [P] { P()->forward(); });
-    bind(Cmd::Parent, [P] { P()->go_up(); });
-    bind(Cmd::Home, [P] { P()->go_home(); });
-    bind(Cmd::Properties, [P] { P()->show_properties(); });
-    bind(Cmd::ClipboardCopy, [P] { P()->copy(false); });
-    bind(Cmd::ClipboardCut, [P] { P()->copy(true); });
-    bind(Cmd::ClipboardPaste, [P] { P()->paste(); });
-    bind(Cmd::NativePaste, [P] { P()->paste(); });
-    bind(Cmd::Hidden, [P] { P()->toggle_hidden(); });
-    bind(Cmd::Refresh, [P] {
-        P()->reload(true);
-        App::get().refresh_places();
-    });
-    bind(Cmd::ContextMenu, [P] { P()->menu_from_keyboard(); });
-    bind(Cmd::Inspector, [this] { toggle_details(); });
-    bind(Cmd::Actions, [this] { actions_menu(); });
-    bind(Cmd::Settings, [this] { preferences_menu(); });
-    // Files: F5 recalculates in the Space view, copies everywhere else.
-    bind(Cmd::CopyFiles, [P, this] {
-        if (P()->view() == Pane::View::Space && !split())
-            P()->measure_listed();
-        else
-            P()->transfer(false);
-    });
-    bind(Cmd::MoveFiles, [P] { P()->transfer(true); });
-    bind(Cmd::Rename, [P] { P()->rename(); });
-    bind(Cmd::NewFolder, [P] { P()->new_folder(); });
-    bind(Cmd::NewFile, [P] { P()->new_file(); });
-    bind(Cmd::NewWindow, [this] {
-        App::get().open_window(active_pane()->in_recents() ? xdg::home() : active_pane()->folder(), {});
-    });
-    bind(Cmd::Undo, [P] { P()->undo(); });
-    bind(Cmd::Redo, [P] { P()->redo(); });
-    bind(Cmd::Location, [this] { edit_path(); });
-    bind(Cmd::SelectAll, [P] { P()->select_all(); });
-    bind(Cmd::SelectFiltered, [P] { P()->select_filtered(); });
-    bind(Cmd::ClearSelection, [P] { P()->clear_selection(); });
-    bind(Cmd::InvertSelection, [P] { P()->invert_selection(); });
-    bind(Cmd::SortMenu, [P] { P()->sort_menu(); });
-    bind(Cmd::GoRecent, [P] { P()->navigate(kRecents); });
-    bind(Cmd::OpenContaining, [P] {
-        if (P()->current() >= 0 && (!P()->query().empty() || P()->in_recents()))
-            P()->show_item(P()->current_path());
-    });
-    shortcut("Escape", [this, P] {
-        if (field_mode_ != Field::None) {
-            if (field_mode_ == Field::Filter)
-                P()->set_filter("");
-            end_field();
-            return;
-        }
-        P()->escape();
-    });
+    // Folio shortcuts are dispatched in intercept() before widgets see keys.
+    // Keep a minimal fallback set for non-conflicting secondary Flo features.
+    shortcut("Ctrl+I", [P] { P()->invert_selection(); });
+    shortcut("Ctrl+Shift+A", [P] { P()->select_filtered(); });
+    shortcut("Ctrl+Space", [P] { P()->measure_focused(); });
+    shortcut("Ctrl+Shift+Space", [P] { P()->measure_listed(); });
+    shortcut("Ctrl+Alt+D", [this] { FavoritesHub::open(this, active_pane()); });
+    shortcut("Ctrl+Alt+R", [P] { P()->navigate(kRecents); });
+    shortcut("Ctrl+Alt+E", [P] { P()->navigate(kStarred); });
+    shortcut("Escape", [this] { handle_escape(); });
 }
 
 std::string MainWindow::keys(Cmd c) const { return chord_label(App::get().settings().shortcuts, c); }

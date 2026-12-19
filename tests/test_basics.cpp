@@ -124,7 +124,8 @@ TEST(settings_round_trip_keeps_unknown_keys) {
     const std::string d = private_dir("settings");
     const std::string file = d + "/flo/flo.conf";
     Settings defaults = Settings::load(file);
-    CHECK(defaults.view == ViewMode::Groups && defaults.sort == SortMode::Name && !defaults.show_hidden);
+    CHECK(defaults.view == ViewMode::Columns && defaults.sort == SortMode::Name && !defaults.show_hidden);
+    CHECK(defaults.bar_at_bottom && !defaults.details_pane);
     ::mkdir((d + "/flo").c_str(), 0700);
     write_file(file, "# mine\n[view]\nmode=list\ncustom=keep\n[other]\nx=1\n");
     Settings s = Settings::load(file);
@@ -132,6 +133,7 @@ TEST(settings_round_trip_keeps_unknown_keys) {
     s.sort = SortMode::Oldest;
     s.show_hidden = true;
     s.window_width = 1500;
+    s.bar_at_bottom = false;
     CHECK(s.save(file));
     const std::string text = read_file(file);
     CHECK(text.find("# mine") != std::string::npos);
@@ -139,7 +141,7 @@ TEST(settings_round_trip_keeps_unknown_keys) {
     CHECK(text.find("[other]\nx=1") != std::string::npos);
     Settings again = Settings::load(file);
     CHECK(again.sort == SortMode::Oldest && again.show_hidden && again.window_width == 1500 &&
-          again.view == ViewMode::List);
+          again.view == ViewMode::List && !again.bar_at_bottom);
     struct stat st;
     CHECK(::stat(file.c_str(), &st) == 0 && (st.st_mode & 0777) == 0644);
     // Bad values are ignored, not fatal.

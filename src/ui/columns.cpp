@@ -191,27 +191,31 @@ void ColumnsView::selection_changed() {
     place();
 }
 
-// Files' Columns: a header line with the keys, 230 px columns, and the
-// item count under each column.
-static const int kHead = 28, kFoot = 24;
+// Clean Folio-style Columns: full-height vertical columns separated by hairlines.
+static const int kHead = 0, kFoot = 0;
+
+static int column_width_for(int avail_w) {
+    return std::min(ColumnsView::kColumn, std::max(140, avail_w - 8));
+}
 
 void ColumnsView::place() {
+    const int cw = column_width_for(w());
+    const int step = cw + 4;
     int n = int(trail_.size()) + 1 + (inside_ ? 1 : 0);
-    int total = n * (kColumn + 4);
+    int total = n * step;
     // The newest columns stay in view; the first one shown starts whole.
-    const int step = kColumn + 4;
     scroll_x_ = std::max(0, total - w());
     scroll_x_ = (scroll_x_ + step - 1) / step * step;
     int cx = x() - scroll_x_;
     int vy = y() + kHead, vh = std::max(10, h() - kHead - kFoot);
     for (auto &c : trail_) {
-        c->view->resize(cx, vy, kColumn, vh);
-        cx += kColumn + 4;
+        c->view->resize(cx, vy, cw, vh);
+        cx += step;
     }
-    here_->resize(cx, vy, kColumn, vh);
-    cx += kColumn + 4;
+    here_->resize(cx, vy, cw, vh);
+    cx += step;
     if (inside_)
-        inside_->view->resize(cx, vy, kColumn, vh);
+        inside_->view->resize(cx, vy, cw, vh);
     redraw();
 }
 
@@ -225,71 +229,36 @@ void ColumnsView::draw() {
     fl_push_clip(x(), y(), w(), h());
     if (damage() & ~FL_DAMAGE_CHILD) {
         fo::paint::fill(x(), y(), w(), h(), t.background());
-        std::string head = fo::text::upper(fo::tr("Columns")) + " \xC2\xB7 \xE2\x86\x90 \xE2\x86\x92 " +
-                           fo::tr("change column") + " \xC2\xB7 Shift+" + fo::tr("wheel scrolls");
-        fo::text::draw(head, x(), y(), w() - 80, 24, t.dim(), fo::text::REGULAR, 10);
-        int r = t.radius() > 0 ? 5 : 0;
-        fo::paint::round_fill(x() + w() - 72, y() + 2, 28, 22, r, t.card());
-        fo::paint::round_fill(x() + w() - 38, y() + 2, 28, 22, r, t.card());
-        fo::text::draw("\xE2\x80\xB9", x() + w() - 72, y() + 2, 28, 22, t.foreground(), fo::text::REGULAR, 13,
-                       FL_ALIGN_CENTER, fo::text::Elide::None);
-        fo::text::draw("\xE2\x80\xBA", x() + w() - 38, y() + 2, 28, 22, t.foreground(), fo::text::REGULAR, 13,
-                       FL_ALIGN_CENTER, fo::text::Elide::None);
-        auto foot = [&](FileView *v) {
-            if (v->x() + v->w() > x() && v->x() < x() + w())
-                fo::text::draw(fo::trn("%n items", v->count()), v->x() + 8, y() + h() - kFoot, v->w() - 16, kFoot,
-                               t.dim(), fo::text::REGULAR, 10);
-        };
-        for (auto &c : trail_)
-            foot(c->view);
-        foot(here_);
-        if (inside_)
-            foot(inside_->view);
     }
     draw_children();
     // Hairlines between the columns.
+    const int cw = column_width_for(w());
+    const int step = cw + 4;
     int n = int(trail_.size()) + 1 + (inside_ ? 1 : 0);
     for (int i = 1; i <= n; ++i) {
-        int lx = x() - scroll_x_ + i * (kColumn + 4) - 2;
+        int lx = x() - scroll_x_ + i * step - 2;
         if (lx >= x() && lx < x() + w())
-            fo::paint::vline(lx, y() + kHead, h() - kHead, t.card());
+            fo::paint::vline(lx, y() + kHead, h() - kHead, t.hairline());
     }
     fl_pop_clip();
 }
 
 int ColumnsView::handle(int event) {
-    if (event == FL_PUSH && Fl::event_y() < y() + kHead && Fl::event_x() >= x() + w() - 72) {
-        // The < > buttons: one column toward the start or the end.
-        bool back = Fl::event_x() < x() + w() - 40;
-        int n = int(trail_.size()) + 1 + (inside_ ? 1 : 0);
-        int total = n * (kColumn + 4);
-        int max = std::max(0, total - w());
-        scroll_x_ = std::max(0, std::min(max, scroll_x_ + (back ? -(kColumn + 4) : kColumn + 4)));
-        int cx = x() - scroll_x_;
-        int vy = y() + kHead, vh = std::max(10, h() - kHead - kFoot);
-        for (auto &c : trail_) {
-            c->view->resize(cx, vy, kColumn, vh);
-            cx += kColumn + 4;
-        }
-        here_->resize(cx, vy, kColumn, vh);
-        if (inside_)
-            inside_->view->resize(cx + kColumn + 4, vy, kColumn, vh);
-        redraw();
-        return 1;
-    }
     if (event == FL_MOUSEWHEEL && (Fl::event_state() & FL_SHIFT)) {
+        const int cw = column_width_for(w());
+        const int step = cw + 4;
         int n = int(trail_.size()) + 1 + (inside_ ? 1 : 0);
-        int max = std::max(0, n * (kColumn + 4) - w());
+        int max = std::max(0, n * step - w());
         scroll_x_ = std::max(0, std::min(max, scroll_x_ + (Fl::event_dy() + Fl::event_dx()) * 40));
         int cx = x() - scroll_x_;
         int vy = y() + kHead, vh = std::max(10, h() - kHead - kFoot);
         for (auto &c : trail_) {
-            c->view->resize(cx, vy, kColumn, vh);
-            cx += kColumn + 4;
+            c->view->resize(cx, vy, cw, vh);
+            cx += step;
         }
-        here_->resize(cx, vy, kColumn, vh);
+        here_->resize(cx, vy, cw, vh);
         if (inside_)
-            inside_->view->resize(cx + kColumn + 4, vy, kColumn, vh);
+            inside_->view->resize(cx + step, vy, cw, vh);
         redraw();
         return 1;
     }

@@ -73,8 +73,8 @@ public:
 
     // Requested thumbnail sizes (large for cards, normal for rows).
     static constexpr int kGridPx = 256, kListPx = 128;
-    // Files' list row and grid cell heights.
-    static constexpr int kRowH = 38, kCellW = 156, kCellH = 132;
+    // Compact Folio-style list row and grid cell heights.
+    static constexpr int kRowH = 30, kCellW = 156, kCellH = 132;
 
 private:
     void draw_card_item(int i, int x, int y, int w, int h, const ItemState &s);

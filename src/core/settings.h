@@ -36,11 +36,12 @@ const char *view_mode_name(ViewMode m);
 bool parse_view_mode(const std::string &s, ViewMode &out);
 
 struct Settings {
-    ViewMode view = ViewMode::Groups; // Files opens in Groups
+    ViewMode view = ViewMode::Columns; // Folio opens in Columns
     SortMode sort = SortMode::Name;
     bool show_hidden = false;
-    bool details_pane = true;  // Files' inspector
+    bool details_pane = false; // Inspector off by default (Folio layout)
     bool rail_pinned = false;  // the rail stays expanded
+    bool bar_at_bottom = true; // Compact path bar at bottom (Ctrl+Shift+B toggles)
     bool auto_sizes = true;    // measure visible folders (Files' default)
     bool thumbnails = true;    // pictures and videos show their thumbnails
     bool operation_bar = false; // Files' MC-style F-key bar (Ctrl+Alt+B)

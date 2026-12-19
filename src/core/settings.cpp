@@ -180,6 +180,7 @@ void Settings::read_from(const Ini &ini) {
     parse_bool(ini.get("view", "hidden"), show_hidden);
     parse_bool(ini.get("view", "details"), details_pane);
     parse_bool(ini.get("view", "rail-pinned"), rail_pinned);
+    parse_bool(ini.get("view", "bar-at-bottom"), bar_at_bottom);
     parse_bool(ini.get("view", "auto-sizes"), auto_sizes);
     parse_bool(ini.get("view", "operation-bar"), operation_bar);
     shortcuts = profile_from_key(ini.get("keys", "profile", profile_key(shortcuts)));
@@ -286,6 +287,7 @@ void Settings::write_to(Ini &ini) const {
     ini.set("view", "hidden", show_hidden ? "true" : "false");
     ini.set("view", "details", details_pane ? "true" : "false");
     ini.set("view", "rail-pinned", rail_pinned ? "true" : "false");
+    ini.set("view", "bar-at-bottom", bar_at_bottom ? "true" : "false");
     ini.set("view", "auto-sizes", auto_sizes ? "true" : "false");
     ini.set("view", "operation-bar", operation_bar ? "true" : "false");
     ini.set("keys", "profile", profile_key(shortcuts));

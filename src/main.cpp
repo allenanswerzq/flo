@@ -36,7 +36,7 @@ static void start_location(int argc, char **argv, std::string &folder, std::stri
 // `restore`: no folder was given, so the last session comes back (Files).
 int run_gui(const std::string &folder, const std::string &select, bool restore); // src/ui/app.cpp
 int run_preview(int argc, char **argv);                             // src/ui/preview.cpp
-int run_portal();                                                   // src/ui/picker.cpp
+int run_portal(const std::string &bus_name = {});                   // src/ui/picker.cpp
 #endif
 
 int main(int argc, char **argv) {
@@ -45,8 +45,15 @@ int main(int argc, char **argv) {
 #ifdef FLO_HAVE_GUI
     if (argc >= 2 && std::string(argv[1]) == "preview")
         return run_preview(argc, argv);
-    if (argc >= 2 && std::string(argv[1]) == "--portal")
-        return run_portal();
+    if (argc >= 2 && std::string(argv[1]) == "--portal") {
+        std::string bus_name;
+        for (int i = 2; i + 1 < argc; ++i)
+            if (std::string(argv[i]) == "--bus-name")
+                bus_name = argv[i + 1];
+        return run_portal(bus_name);
+    }
+    if (argc >= 2 && std::string(argv[1]) == "chooser")
+        return run_portal("org.freedesktop.impl.portal.desktop.folio");
 #endif
 
     std::string folder, select;

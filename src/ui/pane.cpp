@@ -209,14 +209,6 @@ void Pane::wire(FileView *v) {
         int st = Fl::event_state();
         if (st & (FL_CTRL | FL_ALT | FL_META))
             return false;
-        const char *t = Fl::event_text();
-        // Files: typing filters the folder (the header shows the filter).
-        if (t && Fl::event_length() > 0 && static_cast<unsigned char>(t[0]) > 0x20 && t[0] != 0x7f &&
-            k != FL_BackSpace && k != FL_Delete && k != FL_Escape && k != FL_Enter && k != FL_KP_Enter) {
-            if (!in_recents() && v->mode() != FileView::Mode::Column)
-                win_->begin_filter(std::string(t, size_t(Fl::event_length())));
-            return true;
-        }
         if ((v->layout() == fo::Collection::Layout::List || v->layout() == fo::Collection::Layout::Bands) &&
             (k == FL_Right || k == FL_Left) && v->mode() != FileView::Mode::Column) {
             if (k == FL_Left) {
@@ -226,6 +218,12 @@ void Pane::wire(FileView *v) {
             }
             return true;
         }
+        // Suppress Collection's built-in printable type-ahead so Vim single-letter
+        // shortcuts own printable keys cleanly.
+        const char *t = Fl::event_text();
+        if (t && Fl::event_length() > 0 && static_cast<unsigned char>(t[0]) >= 0x20 && t[0] != 0x7f &&
+            k != FL_BackSpace && k != FL_Delete && k != FL_Escape && k != FL_Enter && k != FL_KP_Enter)
+            return true;
         return false;
     });
 }
@@ -418,6 +416,7 @@ void Pane::order_for_view(bool already_sorted) {
 void Pane::navigate(const std::string &path, const std::string &select, bool history) {
     if (path.empty())
         return;
+    exit_visual(false);
     std::string p = is_virtual_folder(path) ? path : clean_path(path);
     if (history && !folder_.empty() && p != folder_) {
         back_.push_back(folder_);
@@ -1215,6 +1214,7 @@ void Pane::copy(bool cut) {
     auto paths = selected_paths();
     if (paths.empty())
         return;
+    exit_visual(false);
     if (cut && (in_trash() || in_recents()))
         cut = false;
     App::get().copy_files(paths, cut);
@@ -1241,6 +1241,7 @@ void Pane::copy_path() {
     auto paths = selected_paths();
     if (paths.empty() && !in_recents())
         paths.push_back(folder_);
+    exit_visual(false);
     std::string text;
     for (const auto &p : paths)
         text += (text.empty() ? "" : "\n") + p;
@@ -1316,6 +1317,7 @@ void Pane::delete_selected() {
     auto paths = selected_paths();
     if (paths.empty())
         return;
+    exit_visual(false);
     if (in_starred()) {
         // Files: Delete takes the entry off the list; the file is not touched.
         Starred &st = App::get().starred();
@@ -1361,6 +1363,7 @@ void Pane::delete_selected() {
 void Pane::confirm_delete(const std::vector<std::string> &paths, bool direct) {
     if (paths.empty())
         return;
+    exit_visual(false);
     std::string msg = paths.size() == 1
                           ? fo::i18n::arg(fo::tr("%1 will be deleted permanently. This can't be undone."),
                                           quoted(path_basename(paths[0])))
@@ -1414,17 +1417,160 @@ void Pane::toggle_hidden() {
         columns_->refresh();
 }
 
-void Pane::set_sort(SortMode m, bool remember) {
+void Pane::set_sort(SortMode m, bool remember, bool reset_cursor) {
     sort_ = m;
     if (remember) {
         App::get().settings().sort = m;
         App::get().save_settings();
     }
+    exit_visual(false);
     win_->pane_view_changed(this);
-    if (query_.empty())
-        reload(true);
+    if (query_.empty()) {
+        reload(!reset_cursor);
+        if (reset_cursor)
+            files()->scroll_to(0, false);
+    }
     if (view_ == View::Columns)
         columns_->refresh();
+}
+
+void Pane::step_sort(int dir) {
+    int idx = 0;
+    for (int k = 0; k < 5; ++k) {
+        SortMode m = kSorts[k];
+        if (m == sort_ || (m == SortMode::Name && sort_ == SortMode::NameDesc) ||
+            (m == SortMode::Kind && sort_ == SortMode::KindDesc) ||
+            (m == SortMode::Size && sort_ == SortMode::SizeAsc)) {
+            idx = k;
+            break;
+        }
+    }
+    int next = (idx + dir + 5) % 5;
+    set_sort(kSorts[next], true, true);
+}
+
+void Pane::cycle_view() {
+    View next = view_ == View::Columns ? View::List : view_ == View::List ? View::Grid : View::Columns;
+    set_view(next, true);
+    focus_view();
+}
+
+void Pane::toggle_visual() {
+    FileView *v = files();
+    int n = v->count();
+    if (n <= 0) {
+        exit_visual(false);
+        return;
+    }
+    if (visual_mode_) {
+        exit_visual(false);
+        return;
+    }
+    int cur = v->current();
+    if (cur < 0)
+        cur = 0;
+    visual_mode_ = true;
+    visual_anchor_ = cur;
+    v->set_current(cur, true);
+    win_->pane_selected(this);
+}
+
+void Pane::exit_visual(bool narrow) {
+    if (!visual_mode_)
+        return;
+    visual_mode_ = false;
+    visual_anchor_ = -1;
+    if (narrow) {
+        FileView *v = files();
+        if (v->current() >= 0)
+            v->set_current(v->current(), true);
+    }
+    win_->pane_selected(this);
+}
+
+static void select_range(FileView *v, int anchor, int to) {
+    int n = v->count();
+    if (n <= 0)
+        return;
+    to = std::clamp(to, 0, n - 1);
+    anchor = std::clamp(anchor < 0 ? to : anchor, 0, n - 1);
+    v->set_current(to, false);
+    v->clear_selection();
+    int lo = std::min(anchor, to), hi = std::max(anchor, to);
+    for (int i = lo; i <= hi; ++i)
+        v->select(i, true);
+}
+
+void Pane::vim_move(int delta_row, int delta_col, bool extend) {
+    FileView *v = files();
+    int n = v->count();
+    if (n <= 0)
+        return;
+    bool ext = extend || visual_mode_;
+    int cols = std::max(1, v->columns());
+    int cur = v->current();
+    int step = delta_row * cols + delta_col;
+    int to = 0;
+    if (cur < 0) {
+        to = step < 0 ? n - 1 : 0;
+    } else if (ext) {
+        // Range selections clamp at the ends.
+        to = std::clamp(cur + step, 0, n - 1);
+    } else if (cols == 1) {
+        // Cyclic navigation in List and Columns.
+        to = ((cur + step) % n + n) % n;
+    } else {
+        // Grid: single-step left/right/up/down wraps cleanly around the list.
+        if (cur + step < 0)
+            to = n - 1;
+        else if (cur + step >= n)
+            to = 0;
+        else
+            to = cur + step;
+    }
+    if (ext) {
+        if (visual_anchor_ < 0)
+            visual_anchor_ = cur < 0 ? to : cur;
+        select_range(v, visual_anchor_, to);
+    } else {
+        visual_anchor_ = to;
+        v->set_current(to, true);
+    }
+}
+
+void Pane::vim_jump(int index, bool extend) {
+    FileView *v = files();
+    int n = v->count();
+    if (n <= 0)
+        return;
+    bool ext = extend || visual_mode_;
+    int cur = v->current();
+    int to = std::clamp(index, 0, n - 1);
+    if (ext) {
+        if (visual_anchor_ < 0)
+            visual_anchor_ = cur < 0 ? to : cur;
+        select_range(v, visual_anchor_, to);
+    } else {
+        visual_anchor_ = to;
+        v->set_current(to, true);
+    }
+}
+
+void Pane::vim_half_page(int dir, bool extend) {
+    FileView *v = files();
+    int n = v->count();
+    if (n <= 0)
+        return;
+    int row_h = v->layout() == fo::Collection::Layout::Grid ? FileView::kCellH : FileView::kRowH;
+    int rows = std::max(1, v->h() / std::max(1, row_h) / 2);
+    int cols = std::max(1, v->columns());
+    int cur = v->current() < 0 ? 0 : v->current();
+    vim_jump(cur + dir * rows * cols, extend);
+}
+
+void Pane::cancel_busy() {
+    if (ops_ && progress_on_)
+        ops_->cancel(progress_.op);
 }
 
 void Pane::sort_menu() {
@@ -2521,10 +2667,7 @@ int Pane::banner_height() const {
 }
 
 int Pane::header_height() const {
-    int h = dual_ ? kDualHeader : 0;
-    if (dual_ || view_ == View::List)
-        h += kListHeader;
-    return h;
+    return dual_ ? kDualHeader : 0;
 }
 
 void Pane::place_children() {
@@ -2532,9 +2675,8 @@ void Pane::place_children() {
     bool trash_bar = in_trash() && model_.count() > 0;
     bool err, prog;
     banner_text(err, prog);
-    // Files' content margins: 16 px from the rail and the inspector, 4 px
-    // under the tabs, 8 px above the status bar.
-    const int mx = dual_ ? 8 : 16, top = y() + 4 + (dual_ ? kDualHeader : 0);
+    // Compact Folio-style content margins.
+    const int mx = dual_ ? 6 : 8, top = y() + 2 + (dual_ ? kDualHeader : 0);
     const int cx = x() + mx, cw = std::max(10, w() - 2 * mx);
     if (bh && !message_.empty()) {
         dismiss_->resize(x() + w() - 12 - 32, top + (kBanner - 32) / 2, 32, 32);
@@ -2556,46 +2698,11 @@ void Pane::place_children() {
     } else {
         empty_trash_->hide();
     }
-    bool list_header = dual_ || view_ == View::List;
-    if (list_header) {
-        list_header_->resize(cx, ty, cw, kListHeader);
-        list_header_->show();
-        // Files' list columns (list_columns.rs) over the rows.
-        const bool d = dual_;
-        const int start = d ? 30 : 48, pad = d ? 6 : 10, min_name = d ? 128 : 160;
-        const int size_w = d ? 74 : 104, date_w = d ? 0 : 86, kind_w = d ? 0 : 92;
-        int avail = std::max(0, cw - start - pad);
-        bool sz = avail >= min_name + 8 + size_w;
-        bool dt = date_w > 0 && avail >= min_name + 16 + size_w + date_w;
-        bool kd = dt && kind_w > 0 && avail >= min_name + 24 + size_w + date_w + kind_w;
-        int name_w = avail - (sz ? 8 + size_w : 0) - (dt ? 8 + date_w : 0) - (kd ? 8 + kind_w : 0);
-        auto cols = list_header_columns();
-        cols[0].x = start, cols[0].w = name_w;
-        std::vector<fo::SortHeader::Column> shown = {cols[0]};
-        if (sz)
-            cols[1].x = start + name_w + 8, cols[1].w = size_w, cols[1].right = true, shown.push_back(cols[1]);
-        if (dt)
-            cols[2].x = start + name_w + 16 + size_w, cols[2].w = date_w, cols[2].right = true, shown.push_back(cols[2]);
-        if (kd)
-            cols[3].x = start + name_w + 24 + size_w + date_w, cols[3].w = kind_w, cols[3].right = true,
-            shown.push_back(cols[3]);
-        list_header_->columns(shown);
-        int sorted = sort_ == SortMode::Size || sort_ == SortMode::SizeAsc            ? 1
-                     : sort_ == SortMode::Newest || sort_ == SortMode::Oldest       ? 2
-                     : sort_ == SortMode::Kind || sort_ == SortMode::KindDesc       ? 3
-                                                                                    : 0;
-        if (sorted >= int(shown.size()))
-            sorted = 0;
-        list_header_->sorted(sorted, sort_ == SortMode::Newest || sort_ == SortMode::Size ||
-                                         sort_ == SortMode::NameDesc || sort_ == SortMode::KindDesc);
-        ty += kListHeader;
-    } else {
-        list_header_->hide();
-    }
+    list_header_->hide();
     grid_header_y_ = ty;
     if (grid_header())
         ty += kGridHeader;
-    int vh = std::max(10, y() + h() - 8 - ty - (dual_ ? kDualFooter : 0));
+    int vh = std::max(10, y() + h() - 2 - ty - (dual_ ? kDualFooter : 0));
     card_h_ = 0;
     if (showing_card() && message_.empty() && model_.error.empty()) {
         const bool narrow = cw < 360;

@@ -139,7 +139,7 @@ App &App::get() {
 }
 
 MainWindow *App::open_window(const std::string &folder, const std::string &select) {
-    int w = std::max(720, settings_.window_width), h = std::max(460, settings_.window_height);
+    int w = std::max(260, settings_.window_width), h = std::max(240, settings_.window_height);
     auto *win = new MainWindow(w, h, folder.empty() ? xdg::home() : folder, select);
     // A second window cascades from the last one (tiling compositors place
     // windows themselves).
@@ -458,12 +458,12 @@ void App::save_session(MainWindow *w, bool quiet) {
                         ok ? fo::Toast::Info : fo::Toast::Error);
 }
 
-void App::init_services() {
+void App::init_services(const char *app_class) {
     tune_malloc();
     settings_ = Settings::load();
     register_catalogs();
     fo::InitOptions opts;
-    opts.app_class = "flo";
+    opts.app_class = app_class && *app_class ? app_class : "flo";
     fo::init(opts);
     // Icons follow Folio's line (the layout, keys and texts stay Files').
     fo::icon::set_style(fo::icon::Style::Folio);
@@ -507,7 +507,7 @@ MainWindow *App::open_picker(std::shared_ptr<PickerSession> s) {
 // `flo --portal`: the FileChooser backend. D-Bus starts it for
 // xdg-desktop-portal; it opens one picker window per request and leaves
 // after a minute without any (a later request starts it again).
-int App::run_portal() {
+int App::run_portal(const std::string &bus_name) {
     // The bus name comes first: xdg-desktop-portal waits for it before it
     // answers anything, and opening the display asks the portal for the
     // cursor theme (libdecor), so starting the display first stalls both
@@ -535,8 +535,8 @@ int App::run_portal() {
     portal_->start([&lost](bool owned) {
         if (!owned)
             lost = true;
-    });
-    init_services();
+    }, bus_name);
+    init_services("flo-chooser");
     fo::i18n::on_change([this] {
         for (MainWindow *w : windows_)
             w->language_changed();

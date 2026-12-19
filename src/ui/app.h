@@ -77,7 +77,7 @@ public:
     // `restore`: Flo started without a folder (Files' session restore).
     int run(const std::string &folder, const std::string &select, bool restore = false);
     // `flo --portal`: Flo as the desktop portal's file chooser (ui/picker.h).
-    int run_portal();
+    int run_portal(const std::string &bus_name = {});
     // A picker window for one portal request.
     MainWindow *open_picker(std::shared_ptr<PickerSession> s);
     bool portal_mode() const { return portal_ != nullptr; }
@@ -163,7 +163,7 @@ private:
     std::unique_ptr<PortalService> portal_;
     std::unique_ptr<ServerScan> server_scan_;
     std::vector<FoundServer> found_servers_;
-    void init_services();
+    void init_services(const char *app_class = "flo");
     Settings settings_;
     FolderViews folder_views_;
     bool folder_views_loaded_ = false;

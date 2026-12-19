@@ -42,6 +42,8 @@ namespace flo::ui {
 
 class Pane;
 class DetailsPane;
+class FolioTabBar;
+class FolioPathBar;
 struct PickerSession;
 class PickerBar;
 
@@ -128,6 +130,10 @@ public:
     void close_split();
     bool details_visible() const { return details_on_; }
     void toggle_details();
+    void toggle_sidebar();
+    bool sidebar_visible() const { return sidebar_shown_; }
+    void toggle_bar_position();
+    bool bar_at_bottom() const { return bar_at_bottom_; }
 
     // The header's field: the omnibar (Ctrl+L: a path, >command or :place),
     // the filter (typing in the files, Ctrl+F) or a recursive search
@@ -149,6 +155,9 @@ public:
     void actions_menu();
     void preferences_menu();
     void commands();
+    void folio_menu();
+    void open_sort_menu();
+    void open_view_menu();
     std::vector<fo::MenuItem> actions_items();
     std::vector<fo::MenuItem> preferences_items();
 
@@ -186,6 +195,14 @@ private:
     void set_field_text(const std::string &text);
     void show_completion(const std::string &notice);
     void build_shortcuts();
+    void set_pending_key(const std::string &k);
+    void clear_pending_key();
+    static void chord_timeout(void *);
+    static void search_debounce(void *);
+    bool handle_sidebar_key(int k, int st, char ch);
+    bool handle_pane_key(int k, int st, char ch);
+    bool handle_escape();
+    void open_menu_at_button(int button, std::vector<fo::MenuItem> items);
     void toggle_rail_pin();
     void update_header();
     void update_tabs();
@@ -212,6 +229,8 @@ private:
     void run_omnibar(const std::string &text);
     void open_menu_under(int item, std::vector<fo::MenuItem> items);
 
+    FolioTabBar *folio_tabs_ = nullptr;
+    FolioPathBar *path_bar_ = nullptr;
     fo::ToolBar *nav_ = nullptr, *tools_ = nullptr;
     fo::Breadcrumbs *crumbs_ = nullptr;
     int address_x_ = 160, address_w_ = 0; // Files' address card (y 10..48)
@@ -244,9 +263,14 @@ private:
     Pane *dual_ = nullptr;
     int active_ = 0; // 0: the tab, 1: the dual pane
     bool details_on_ = true;
+    bool sidebar_shown_ = false;
+    bool bar_at_bottom_ = true;
+    int body_y_ = 0, body_h_ = 0;
     Field field_mode_ = Field::None;
     bool session_owner_ = false;
     std::string pss_;
+    std::string pending_key_;
+    std::string pending_search_;
 };
 
 } // namespace flo::ui

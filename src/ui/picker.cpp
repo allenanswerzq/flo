@@ -150,4 +150,4 @@ void PickerBar::choose_filter() {
 
 } // namespace flo::ui
 
-int run_portal() { return flo::ui::App::get().run_portal(); }
+int run_portal(const std::string &bus_name) { return flo::ui::App::get().run_portal(bus_name); }

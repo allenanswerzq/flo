@@ -121,7 +121,19 @@ public:
     void undo();
     void redo();
     void toggle_hidden();
-    void set_sort(SortMode m, bool remember = true);
+    void set_sort(SortMode m, bool remember = true, bool reset_cursor = true);
+    void step_sort(int dir);
+    void cycle_view();
+    // Folio Vim-style selection & cyclic navigation.
+    bool visual_mode() const { return visual_mode_; }
+    void toggle_visual();
+    void exit_visual(bool narrow = false);
+    void vim_move(int delta_row, int delta_col, bool extend);
+    void vim_jump(int index, bool extend);
+    void vim_half_page(int dir, bool extend);
+    bool has_message() const { return !message_.empty(); }
+    bool busy() const { return progress_on_ || !busy_.empty(); }
+    void cancel_busy();
     // Files' Grid zoom (Ctrl++ / Ctrl+- / Ctrl+0, Ctrl+wheel): cells and
     // icons scale by `grid_zoom` in [0.65, 1.8], 1.15 per step.
     static constexpr double kZoomMin = 0.65, kZoomMax = 1.8, kZoomStep = 1.15;
@@ -227,8 +239,8 @@ private:
     std::vector<fo::SortHeader::Column> list_header_columns() const;
     int banner_height() const;
     int header_height() const;
-    // The Grid header (36 px): caption, zoom percentage, − and +.
-    bool grid_header() const { return view_ == View::Grid && !dual_; }
+    // Folio layout omits the Grid zoom header (zoom stays available via keys/wheel).
+    bool grid_header() const { return false; }
     void zoom_rects(int &minus_x, int &plus_x, int &y) const;
     int grid_header_y_ = 0;
     std::string banner_text(bool &error, bool &progress) const;
@@ -313,6 +325,8 @@ private:
     std::string undo_label_, redo_label_;
     bool paste_pending_ = false;
     std::string paste_into_;
+    bool visual_mode_ = false;
+    int visual_anchor_ = -1;
 };
 
 } // namespace flo::ui

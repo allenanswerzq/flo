@@ -97,7 +97,7 @@ public:
     ~PortalService();
     // Owns the bus name; `on_ready(true)` once owned, false when lost or
     // taken by another process.
-    void start(std::function<void(bool)> on_ready = {});
+    void start(std::function<void(bool)> on_ready = {}, const std::string &bus_name = {});
     // Requests waiting for an answer.
     int pending() const;
 

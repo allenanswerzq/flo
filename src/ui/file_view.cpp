@@ -35,8 +35,10 @@ struct Cells {
     int name_x, name_w, size_x = 0, size_w = 0, date_x = 0, date_w = 0, kind_x = 0, kind_w = 0;
 };
 Cells list_cells(int width, bool dual) {
-    const int start = dual ? 30 : 48, pad = dual ? 6 : 10, min_name = dual ? 128 : 160;
-    const int size_w = dual ? 74 : 104, date_w = dual ? 0 : 86, kind_w = dual ? 0 : 92;
+    const bool narrow = width < 360;
+    const int start = dual ? 28 : 34, pad = dual || narrow ? 6 : 10;
+    const int min_name = dual ? 96 : narrow ? 110 : 160;
+    const int size_w = dual || narrow ? 68 : 88, date_w = dual || narrow ? 0 : 86, kind_w = dual || narrow ? 0 : 88;
     int avail = std::max(0, width - start - pad);
     bool size = avail >= min_name + 8 + size_w;
     bool date = date_w > 0 && avail >= min_name + 16 + size_w + date_w;
@@ -220,15 +222,15 @@ void FileView::mode(Mode m) {
     case Mode::Dual:
         always_ring(true);
         layout(Layout::List);
-        row_height(m == Mode::Dual ? 32 : kRowH);
+        row_height(kRowH);
         padding(0);
-        ring_radius(9);
+        ring_radius(6);
         break;
     case Mode::Column:
         layout(Layout::List);
-        row_height(32);
+        row_height(28);
         padding(4);
-        ring_radius(7);
+        ring_radius(5);
         always_ring(false); // only the column with the keyboard shows it
         break;
     }
@@ -491,12 +493,12 @@ void FileView::draw_row_item(int i, int X, int Y, int W, int H, const ItemState 
         fo::icon::draw(e.is_dir ? "folder" : kind_icon(e), X + 8, Y + (H - 14) / 2, 14,
                        e.is_dir ? t.blue() : t.dim());
     } else {
-        draw_badge(e, path, X + 6, Y + 3, 32, fill);
+        draw_badge(e, path, X + 6, Y + (H - 22) / 2, 22, fill);
         // Files: a yellow star over the icon's corner marks a starred item.
         if (App::get().starred().contains(path))
-            fo::icon::draw("star", X + 28, Y + 3, 10, t.yellow());
+            fo::icon::draw("star", X + 22, Y + 2, 9, t.yellow());
         if (e.is_link)
-            fo::text::draw("\xE2\x86\x92", X + 26, Y + 20, 14, 14, t.bright_foreground(), fo::text::REGULAR, 11,
+            fo::text::draw("\xE2\x86\x92", X + 20, Y + H - 13, 12, 12, t.bright_foreground(), fo::text::REGULAR, 10,
                            FL_ALIGN_CENTER, fo::text::Elide::None);
     }
     int fs = dual ? 12 : 13;

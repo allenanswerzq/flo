@@ -184,13 +184,14 @@ int PortalService::pending() const {
     return impl_->count;
 }
 
-void PortalService::start(std::function<void(bool)> on_ready) {
+void PortalService::start(std::function<void(bool)> on_ready, const std::string &bus_name) {
     auto impl = impl_;
-    GMainThread::instance().invoke([impl, on_ready] {
+    const std::string name = bus_name.empty() ? std::string(kPortalImplBusName) : bus_name;
+    GMainThread::instance().invoke([impl, on_ready, name] {
         impl->on_ready = on_ready;
         impl->info = g_dbus_node_info_new_for_xml(kPortalXml, nullptr);
         impl->owner = g_bus_own_name(
-            G_BUS_TYPE_SESSION, kPortalImplBusName, G_BUS_NAME_OWNER_FLAGS_NONE,
+            G_BUS_TYPE_SESSION, name.c_str(), G_BUS_NAME_OWNER_FLAGS_NONE,
             [](GDBusConnection *conn, const char *, gpointer data) {
                 auto *self = static_cast<Impl *>(data);
                 self->conn = G_DBUS_CONNECTION(g_object_ref(conn));
